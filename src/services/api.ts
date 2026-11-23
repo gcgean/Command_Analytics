@@ -1,4 +1,5 @@
 import type {
+  ExcecaoDisponibilidade,
   Cliente, Atendimento, AgendaItem, Plano, Assinatura, PipelineItem,
   Negocio, Lead, AnaliseFinanceira, AnaliseFaturamento, LancamentoBancoHoras, TipoMovimentoBancoHoras, Comissao, Tarefa, Video, Meta,
   ChaveIaExterna, ConsumoIaExterna, InstalacaoPendenteIa, PoliticaProvisionamentoIa, DestinatarioComunicado, ComunicadoHistorico, EntregaComunicado,
@@ -487,6 +488,23 @@ export const api = {
     }>
   }) =>
     fetchApi('/agenda/disponibilidade', { method: 'POST', body: JSON.stringify(data) }),
+  getExcecoesDisponibilidade: (inicio?: string, fim?: string) => {
+    const qs = new URLSearchParams()
+    if (inicio) qs.set('inicio', inicio)
+    if (fim) qs.set('fim', fim)
+    const q = qs.toString()
+    return fetchApi<ExcecaoDisponibilidade[]>(`/agenda/disponibilidade/excecoes${q ? `?${q}` : ''}`)
+  },
+  salvarExcecaoDisponibilidade: (dados: {
+    tecnicoId: number; data: string; disponivel?: boolean
+    horaInicio?: string | null; horaFim?: string | null
+    intervaloMin?: number | null; intervaloIni?: string | null; intervaloFim?: string | null
+    motivo?: string | null
+  }) => fetchApi<{ ok: boolean }>('/agenda/disponibilidade/excecoes', {
+    method: 'POST', body: JSON.stringify(dados),
+  }),
+  removerExcecaoDisponibilidade: (id: number) =>
+    fetchApi<{ ok: boolean }>(`/agenda/disponibilidade/excecoes/${id}`, { method: 'DELETE' }),
   deleteDisponibilidade: (tecnicoId: number) => fetchApi(`/agenda/disponibilidade/${tecnicoId}`, { method: 'DELETE' }),
   getSlots: (params: Record<string, string>) =>
     fetchApi<any[]>(`/agenda/slots?${new URLSearchParams(params).toString()}`),

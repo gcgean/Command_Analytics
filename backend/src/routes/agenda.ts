@@ -11,6 +11,9 @@ import {
   calcularSlots, parseDiasSemanaCsv, parseTimeToMinutes, overlapsRange,
   MIN_DURACAO_PROCEDIMENTO,
 } from '../utils/agendaSlots'
+import {
+  excecaoDoDia, listarExcecoes, salvarExcecao, removerExcecao,
+} from '../utils/agendaExcecoes'
 import { randomUUID } from 'node:crypto'
 
 const nomeTecnico = (u: any) => u?.nomeCompleto || u?.nomeUsu || 'Usuário'
@@ -200,12 +203,38 @@ export async function validarJanelaAgendamentoProgramado(args: {
   const dataObj = new Date(y, m - 1, d)
   const diaSemana = dataObj.getDay()
 
-  if (disp.data_inicio) {
+  // A exceção da data manda, igual ao cálculo dos horários livres. Sem isto, o horário
+  // apareceria livre na tela e a gravação o recusaria — o pior dos dois mundos.
+  const excecao = await excecaoDoDia(tecnicoId, dataStr)
+  if (excecao) {
+    if (!excecao.disponivel) {
+      return { ok: false as const, motivo: 'O técnico está de folga nesta data.' }
+    }
+    const exIni = parseTimeToMinutes(excecao.horaInicio)
+    const exFim = parseTimeToMinutes(excecao.horaFim)
+    if (exIni === null || exFim === null || exFim <= exIni) {
+      return { ok: false as const, motivo: 'A exceção de disponibilidade desta data está incompleta.' }
+    }
+    if (inicioMin < exIni || fimMin > exFim) {
+      return {
+        ok: false as const,
+        motivo: `Nesta data o técnico atende das ${excecao.horaInicio} às ${excecao.horaFim}.`,
+      }
+    }
+    const exAlmocoIni = parseTimeToMinutes(excecao.intervaloIni)
+    const exAlmocoFim = parseTimeToMinutes(excecao.intervaloFim)
+    if (exAlmocoIni !== null && exAlmocoFim !== null
+      && overlapsRange(inicioMin, fimMin, exAlmocoIni, exAlmocoFim)) {
+      return { ok: false as const, motivo: 'Horário conflita com o intervalo bloqueado nesta data.' }
+    }
+  }
+
+  if (!excecao && disp.data_inicio) {
     const ini = new Date(disp.data_inicio)
     ini.setHours(0, 0, 0, 0)
     if (dataObj < ini) return { ok: false as const, motivo: 'Data fora do período de validade da disponibilidade.' }
   }
-  if (disp.data_fim) {
+  if (!excecao && disp.data_fim) {
     const fim = new Date(disp.data_fim)
     fim.setHours(23, 59, 59, 999)
     if (dataObj > fim) return { ok: false as const, motivo: 'Data fora do período de validade da disponibilidade.' }
@@ -223,23 +252,25 @@ export async function validarJanelaAgendamentoProgramado(args: {
   const dias = parseDiasSemanaCsv(disp.dias_semana)
   const usaFallbackBase = !detalhe
 
-  if (usaFallbackBase && !dias.includes(diaSemana)) {
-    return { ok: false as const, motivo: 'A data escolhida não está nos dias ativos da disponibilidade do técnico.' }
-  }
+  if (!excecao) {
+    if (usaFallbackBase && !dias.includes(diaSemana)) {
+      return { ok: false as const, motivo: 'A data escolhida não está nos dias ativos da disponibilidade do técnico.' }
+    }
 
-  const disponibilidadeIni = parseTimeToMinutes(usaFallbackBase ? disp.hora_inicio : detalhe.horaInicio)
-  const disponibilidadeFim = parseTimeToMinutes(usaFallbackBase ? disp.hora_fim : detalhe.horaFim)
-  if (disponibilidadeIni === null || disponibilidadeFim === null || disponibilidadeFim <= disponibilidadeIni) {
-    return { ok: false as const, motivo: 'Disponibilidade do técnico inválida.' }
-  }
-  if (inicioMin < disponibilidadeIni || fimMin > disponibilidadeFim) {
-    return { ok: false as const, motivo: 'Duração do procedimento ultrapassa a janela de trabalho disponível.' }
-  }
+    const disponibilidadeIni = parseTimeToMinutes(usaFallbackBase ? disp.hora_inicio : detalhe.horaInicio)
+    const disponibilidadeFim = parseTimeToMinutes(usaFallbackBase ? disp.hora_fim : detalhe.horaFim)
+    if (disponibilidadeIni === null || disponibilidadeFim === null || disponibilidadeFim <= disponibilidadeIni) {
+      return { ok: false as const, motivo: 'Disponibilidade do técnico inválida.' }
+    }
+    if (inicioMin < disponibilidadeIni || fimMin > disponibilidadeFim) {
+      return { ok: false as const, motivo: 'Duração do procedimento ultrapassa a janela de trabalho disponível.' }
+    }
 
-  const almocoIni = parseTimeToMinutes(usaFallbackBase ? disp.intervalo_ini : detalhe.intervaloIni)
-  const almocoFim = parseTimeToMinutes(usaFallbackBase ? disp.intervalo_fim : detalhe.intervaloFim)
-  if (almocoIni !== null && almocoFim !== null && overlapsRange(inicioMin, fimMin, almocoIni, almocoFim)) {
-    return { ok: false as const, motivo: 'Duração do procedimento conflita com o intervalo bloqueado do técnico.' }
+    const almocoIni = parseTimeToMinutes(usaFallbackBase ? disp.intervalo_ini : detalhe.intervaloIni)
+    const almocoFim = parseTimeToMinutes(usaFallbackBase ? disp.intervalo_fim : detalhe.intervaloFim)
+    if (almocoIni !== null && almocoFim !== null && overlapsRange(inicioMin, fimMin, almocoIni, almocoFim)) {
+      return { ok: false as const, motivo: 'Duração do procedimento conflita com o intervalo bloqueado do técnico.' }
+    }
   }
 
   const agendaItems: any[] = await prisma.$queryRaw`
@@ -977,6 +1008,55 @@ export async function agendaRoutes(app: FastifyInstance) {
       }
     })
   })
+
+  // ── Exceções de disponibilidade (o que vale em UMA data) ──────────
+  // GET /agenda/disponibilidade/excecoes?inicio=&fim=
+  app.get('/disponibilidade/excecoes', { preHandler: authMiddleware, schema: { tags: ['Agenda'] } },
+    async (request) => {
+      const { inicio, fim } = request.query as { inicio?: string; fim?: string }
+      return listarExcecoes(inicio, fim)
+    })
+
+  // POST /agenda/disponibilidade/excecoes
+  app.post('/disponibilidade/excecoes', { preHandler: authMiddleware, schema: { tags: ['Agenda'] } },
+    async (request, reply) => {
+      const b = request.body as Record<string, any>
+      try {
+        await salvarExcecao({
+          tecnicoId: Number(b.tecnicoId),
+          data: String(b.data ?? ''),
+          disponivel: b.disponivel !== false,
+          horaInicio: b.horaInicio ?? null,
+          horaFim: b.horaFim ?? null,
+          intervaloMin: b.intervaloMin ?? null,
+          intervaloIni: b.intervaloIni ?? null,
+          intervaloFim: b.intervaloFim ?? null,
+          motivo: b.motivo ?? null,
+        }, Number((request.user as any)?.id || 0) || null)
+      } catch (e: any) {
+        return reply.status(400).send({ error: String(e?.message ?? e) })
+      }
+      await registrarAuditoria({
+        tabela: 'tecnico_disponibilidade_excecao',
+        registroId: Number(b.tecnicoId),
+        acao: 'CRIACAO',
+        usuarioId: Number((request.user as any)?.id || 0) || null,
+        dadosDepois: {
+          data: b.data,
+          janela: b.disponivel === false ? 'folga' : `${b.horaInicio}-${b.horaFim}`,
+          motivo: b.motivo ?? null,
+        },
+      }).catch(() => {})
+      return reply.status(201).send({ ok: true })
+    })
+
+  // DELETE /agenda/disponibilidade/excecoes/:id
+  app.delete('/disponibilidade/excecoes/:id', { preHandler: authMiddleware, schema: { tags: ['Agenda'] } },
+    async (request) => {
+      const { id } = request.params as { id: string }
+      await removerExcecao(Number(id))
+      return { ok: true }
+    })
 
   // POST /agenda/disponibilidade
   app.post('/disponibilidade', { preHandler: authMiddleware, schema: { tags: ['Agenda'] } }, async (request, reply) => {

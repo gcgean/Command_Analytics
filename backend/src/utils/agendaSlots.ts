@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../database/client'
+import { excecoesPorTecnicoData } from './agendaExcecoes'
 
 /**
  * Cálculo dos horários livres de um técnico.
@@ -9,9 +10,10 @@ import { prisma } from '../database/client'
  * sobre o que é "horário livre" — a tela mostrando um horário e a integração agendando em
  * cima de outra coisa.
  *
- * A ordem das regras importa: a janela do dia vem da configuração por dia da semana quando
- * existe, e cai para a configuração base quando não existe ou vem inválida; o intervalo de
- * almoço corta; e por fim agenda principal, agendamentos programados e bloqueios ocupam.
+ * A ordem das regras importa: a exceção daquela data manda, se houver; senão a janela do dia
+ * vem da configuração por dia da semana quando existe, e cai para a configuração base quando
+ * não existe ou vem inválida; o intervalo de almoço corta; e por fim agenda principal,
+ * agendamentos programados e bloqueios ocupam.
  */
 
 export const MIN_DURACAO_PROCEDIMENTO = 15
@@ -146,6 +148,16 @@ export async function calcularSlots(params: {
     detalheMap.set(`${Number(det.tecnicoId)}-${Number(det.diaSemana)}`, det)
   }
 
+  const excecaoMap = await excecoesPorTecnicoData(tecnicoIds, dates[0], dates[dates.length - 1])
+
+  /**
+   * Técnico e data cuja exceção já foi processada.
+   *
+   * Um técnico pode ter mais de uma linha de disponibilidade. A exceção vale para o dia, não
+   * para a linha — sem esta marca, duas linhas renderiam o mesmo horário duas vezes.
+   */
+  const excecaoJaUsada = new Set<string>()
+
   const itens: SlotsDoTecnico[] = []
 
   for (const dataStr of dates) {
@@ -154,22 +166,33 @@ export async function calcularSlots(params: {
     const diaSemana = dataObj.getDay()
 
     for (const disp of dispRows) {
-      if (disp.data_inicio) {
-        const ini = new Date(disp.data_inicio)
-        if (dataObj < ini) continue
-      }
-      if (disp.data_fim) {
-        const fim = new Date(disp.data_fim)
-        fim.setHours(23, 59, 59)
-        if (dataObj > fim) continue
+      const tId = Number(disp.cod_tecnico)
+      const excecao = excecaoMap.get(`${tId}|${dataStr}`)
+
+      // A exceção manda no dia: nem a vigência da disponibilidade nem os dias da semana valem.
+      // É o motivo de ela existir — dizer o que a regra semanal não diz.
+      if (excecao) {
+        const chave = `${tId}|${dataStr}`
+        if (excecaoJaUsada.has(chave)) continue
+        excecaoJaUsada.add(chave)
+        if (!excecao.disponivel) continue
+      } else {
+        if (disp.data_inicio) {
+          const ini = new Date(disp.data_inicio)
+          if (dataObj < ini) continue
+        }
+        if (disp.data_fim) {
+          const fim = new Date(disp.data_fim)
+          fim.setHours(23, 59, 59)
+          if (dataObj > fim) continue
+        }
       }
 
-      const tId = Number(disp.cod_tecnico)
       const detalheDia = detalheMap.get(`${tId}-${diaSemana}`)
       const usaFallbackBase = !detalheDia
 
       const dias = parseDiasSemanaCsv(disp.dias_semana)
-      if (usaFallbackBase && !dias.includes(diaSemana)) continue
+      if (!excecao && usaFallbackBase && !dias.includes(diaSemana)) continue
 
       const horaInicioRef = usaFallbackBase ? disp.hora_inicio : detalheDia.horaInicio
       const horaFimRef = usaFallbackBase ? disp.hora_fim : detalheDia.horaFim
@@ -188,13 +211,27 @@ export async function calcularSlots(params: {
         startMin = fallbackStartMin
         endMin = fallbackEndMin
       }
+      if (excecao) {
+        const exIni = parseTimeToMinutes(excecao.horaInicio)
+        const exFim = parseTimeToMinutes(excecao.horaFim)
+        // Exceção sem horário válido não vira dia inteiro liberado por acidente: fica de fora.
+        if (exIni === null || exFim === null || exFim <= exIni) continue
+        startMin = exIni
+        endMin = exFim
+      }
       if (startMin === null || endMin === null || endMin <= startMin) continue
 
-      const intervaloRaw = Number(usaFallbackBase ? disp.intervalo_min : detalheDia.intervaloMin)
+      const intervaloRaw = Number(excecao
+        ? excecao.intervaloMin
+        : (usaFallbackBase ? disp.intervalo_min : detalheDia.intervaloMin))
       const intervalo = Number.isFinite(intervaloRaw) && intervaloRaw > 0 ? intervaloRaw : 60
 
-      const lunchIni = parseTimeToMinutes(usaFallbackBase ? disp.intervalo_ini : detalheDia.intervaloIni)
-      const lunchFim = parseTimeToMinutes(usaFallbackBase ? disp.intervalo_fim : detalheDia.intervaloFim)
+      const lunchIni = parseTimeToMinutes(excecao
+        ? excecao.intervaloIni
+        : (usaFallbackBase ? disp.intervalo_ini : detalheDia.intervaloIni))
+      const lunchFim = parseTimeToMinutes(excecao
+        ? excecao.intervaloFim
+        : (usaFallbackBase ? disp.intervalo_fim : detalheDia.intervaloFim))
 
       const allSlots: string[] = []
       for (let min = startMin; min < endMin; min += intervalo) {

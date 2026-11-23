@@ -12,6 +12,8 @@ import { Anexos } from '../../components/ui/Anexos'
 import { AnexosDraft } from '../../components/ui/AnexosDraft'
 import { ClienteSearch } from '../../components/ui/ClienteSearch'
 import { api } from '../../services/api'
+import { useToast } from '../../components/ui/Toast'
+import type { ExcecaoDisponibilidade } from '../../types'
 import clsx from 'clsx'
 
 function timeToMinutes(hhmm: string): number | null {
@@ -254,9 +256,16 @@ function defaultDiaConfig() {
 
 export function AgendamentoProgramado() {
   const navigate = useNavigate()
+  const { toast } = useToast()
   const [activeTab, setActiveTab] = useState<'slots' | 'lista'>('slots')
 
   const [disponibilidades, setDisponibilidades] = useState<DispItem[]>([])
+  // Exceções por data: o que vale em um dia só, por cima da regra semanal.
+  const [excecoes, setExcecoes] = useState<ExcecaoDisponibilidade[]>([])
+  const [formExcecao, setFormExcecao] = useState({
+    tecnicoId: '', data: '', disponivel: true, horaInicio: '', horaFim: '', motivo: '',
+  })
+  const [salvandoExcecao, setSalvandoExcecao] = useState(false)
   const [allTecnicos, setAllTecnicos] = useState<Tecnico[]>([])
   const [procedimentos, setProcedimentos] = useState<ProcedimentoOption[]>([])
   const [agendamentos, setAgendamentos] = useState<AgProg[]>([])
@@ -359,9 +368,54 @@ export function AgendamentoProgramado() {
     navigate(`/clientes/${id}`)
   }
 
+  /** Só de hoje em diante: exceção vencida é histórico, e a tela é para decidir. */
+  async function carregarExcecoes() {
+    const hoje = new Date().toISOString().substring(0, 10)
+    await api.getExcecoesDisponibilidade(hoje)
+      .then(setExcecoes)
+      .catch(() => setExcecoes([]))
+  }
+
+  async function salvarExcecao() {
+    const f = formExcecao
+    if (!f.tecnicoId || !f.data) {
+      toast.error('Escolha o técnico e a data.')
+      return
+    }
+    setSalvandoExcecao(true)
+    try {
+      await api.salvarExcecaoDisponibilidade({
+        tecnicoId: Number(f.tecnicoId),
+        data: f.data,
+        disponivel: f.disponivel,
+        horaInicio: f.disponivel ? f.horaInicio : null,
+        horaFim: f.disponivel ? f.horaFim : null,
+        motivo: f.motivo || null,
+      })
+      toast.success(f.disponivel ? 'Exceção liberada para essa data.' : 'Folga registrada.')
+      setFormExcecao({ tecnicoId: '', data: '', disponivel: true, horaInicio: '', horaFim: '', motivo: '' })
+      await carregarExcecoes()
+    } catch (e: any) {
+      toast.error(e?.message || 'Não foi possível salvar a exceção.')
+    } finally {
+      setSalvandoExcecao(false)
+    }
+  }
+
+  async function removerExcecao(id: number) {
+    try {
+      await api.removerExcecaoDisponibilidade(id)
+      setExcecoes((atual) => atual.filter((x) => x.id !== id))
+      toast.success('Exceção removida — vale a regra semanal de novo.')
+    } catch (e: any) {
+      toast.error(e?.message || 'Não foi possível remover.')
+    }
+  }
+
   // ── Load initial data ──────────────────────────────────────────
   useEffect(() => {
     api.getDisponibilidades().then((d: any) => setDisponibilidades(d)).catch(() => {})
+    void carregarExcecoes()
     api.getBloqueios().then((b: any) => setBloqueios(b)).catch(() => {})
     api.getProcedimentos({ ativo: '1' }).then((p: any) => setProcedimentos(Array.isArray(p) ? p : [])).catch(() => {})
     const mapTecnicos = (input: any): Tecnico[] => {
@@ -1432,6 +1486,85 @@ export function AgendamentoProgramado() {
               </div>
             </div>
           )}
+
+          {/* ── Exceções por data ── */}
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+            <p className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-1">
+              Exceções por data
+            </p>
+            <p className="text-xs text-slate-500 mb-3">
+              Vale só no dia escolhido e manda na regra semanal — para uma apresentação que passa
+              do expediente, um plantão ou uma folga. Vale também para a API de agendamento.
+            </p>
+
+            {excecoes.length > 0 && (
+              <div className="space-y-2 mb-3">
+                {excecoes.map((e) => (
+                  <div key={e.id} className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                    <div>
+                      <p className="text-sm text-slate-800 dark:text-slate-200">
+                        {e.tecnicoNome ?? `Técnico ${e.tecnicoId}`}
+                        <span className="text-slate-400"> · </span>
+                        {String(e.data).substring(8, 10)}/{String(e.data).substring(5, 7)}
+                      </p>
+                      <p className="text-xs mt-0.5">
+                        {e.disponivel ? (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            {e.horaInicio}–{e.horaFim}
+                          </span>
+                        ) : (
+                          <span className="text-amber-600 dark:text-amber-400">folga — dia inteiro</span>
+                        )}
+                        {e.motivo && <span className="text-slate-500"> · {e.motivo}</span>}
+                      </p>
+                    </div>
+                    <button onClick={() => removerExcecao(e.id)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition-colors">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <select className="input-field" value={formExcecao.tecnicoId}
+                onChange={(ev) => setFormExcecao((f) => ({ ...f, tecnicoId: ev.target.value }))}>
+                <option value="">Técnico...</option>
+                {tecnicosBase.map((t: any) => (
+                  <option key={t.id} value={t.id}>{t.nome}</option>
+                ))}
+              </select>
+              <input type="date" className="input-field" value={formExcecao.data}
+                onChange={(ev) => setFormExcecao((f) => ({ ...f, data: ev.target.value }))} />
+
+              <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300 sm:col-span-2">
+                <input type="checkbox" checked={!formExcecao.disponivel}
+                  onChange={(ev) => setFormExcecao((f) => ({ ...f, disponivel: !ev.target.checked }))} />
+                É folga — nenhum horário nesse dia
+              </label>
+
+              {formExcecao.disponivel && (
+                <>
+                  <input type="time" className="input-field" value={formExcecao.horaInicio}
+                    onChange={(ev) => setFormExcecao((f) => ({ ...f, horaInicio: ev.target.value }))}
+                    placeholder="Início" />
+                  <input type="time" className="input-field" value={formExcecao.horaFim}
+                    onChange={(ev) => setFormExcecao((f) => ({ ...f, horaFim: ev.target.value }))}
+                    placeholder="Fim" />
+                </>
+              )}
+
+              <input className="input-field sm:col-span-2" maxLength={200}
+                value={formExcecao.motivo}
+                onChange={(ev) => setFormExcecao((f) => ({ ...f, motivo: ev.target.value }))}
+                placeholder="Motivo (ex.: apresentação do sistema, 1h)" />
+            </div>
+
+            <Button onClick={salvarExcecao} disabled={salvandoExcecao} className="mt-3">
+              {salvandoExcecao ? 'Salvando...' : 'Salvar exceção'}
+            </Button>
+          </div>
 
           <div>
             <p className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-3">

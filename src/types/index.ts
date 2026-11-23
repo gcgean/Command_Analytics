@@ -2317,3 +2317,21 @@ export interface RespostaProntaTriagem {
   revisadoEm: string | null
   modeloSlug: string | null
 }
+
+/**
+ * O que vale em UMA data, por cima da regra semanal do técnico: uma apresentação que passa do
+ * fim do expediente, um plantão, uma folga. `disponivel: false` é a folga — o dia inteiro fora.
+ */
+export interface ExcecaoDisponibilidade {
+  id: number
+  tecnicoId: number
+  tecnicoNome: string | null
+  data: string
+  disponivel: boolean
+  horaInicio: string | null
+  horaFim: string | null
+  intervaloMin: number
+  intervaloIni: string | null
+  intervaloFim: string | null
+  motivo: string | null
+}
