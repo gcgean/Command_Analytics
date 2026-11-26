@@ -47,6 +47,22 @@ const texto = (v: any, max: number): string | null => {
   return s ? s.slice(0, max) : null
 }
 
+/**
+ * O telefone em dígitos, no que cabe em CELULAR_CLI (13 caracteres).
+ *
+ * O PayCore devolve o número de várias formas — "(96) 91399932", "5399705508", com +55, com
+ * ramal. Truncar seria pior que não ter: um telefone cortado parece válido e alguém liga para
+ * ele. Então número que não couber em 13 dígitos tenta os últimos 11 (DDD + celular) e, se nem
+ * assim fizer sentido, fica de fora.
+ */
+function telefoneCurto(v: any): string | null {
+  const d = String(v ?? '').replace(/\D/g, '')
+  if (!d) return null
+  if (d.length <= 13) return d.length >= 8 ? d : null
+  const ultimos = d.slice(-11)
+  return ultimos.length === 11 ? ultimos : null
+}
+
 /** O cod_cli de quem já está na base com aquele documento. */
 async function buscarPorDocumento(doc: string): Promise<number | null> {
   const [c] = await prisma.$queryRawUnsafe<any[]>(
@@ -66,7 +82,7 @@ async function buscarPorDocumento(doc: string): Promise<number | null> {
  */
 async function criarCliente(pc: any, doc: string): Promise<number | null> {
   const documentoFormatado = formatarDocumento(doc)
-  const nome = texto(pc.razao_social, 100) ?? texto(pc.nome_fantasia, 100) ?? 'SEM NOME'
+  const nome = texto(pc.razao_social, 60) ?? texto(pc.nome_fantasia, 60) ?? 'SEM NOME'
 
   await prisma.$executeRawUnsafe(
     `INSERT INTO cliente
@@ -77,10 +93,10 @@ async function criarCliente(pc: any, doc: string): Promise<number | null> {
        FROM cliente c WHERE c.cod_cli >= 10000000`,
     doc.length === 11 ? 'F' : 'J',
     nome,
-    texto(pc.nome_fantasia, 100),
+    texto(pc.nome_fantasia, 60),
     documentoFormatado,
     texto(pc.email, 100),
-    texto(pc.telefone, 20),
+    telefoneCurto(pc.telefone),
   )
 
   return buscarPorDocumento(doc)
