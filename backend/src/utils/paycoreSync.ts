@@ -1,5 +1,6 @@
 import { prisma } from '../database/client'
 import { vendedorDoDocumento } from './crmSync'
+import { cadastrarClientesPaycore } from './paycoreClientes'
 
 /**
  * Sincronização com as plataformas PayCore (Command System e Cilos são servidores distintos, cada
@@ -545,6 +546,17 @@ export async function sincronizarTodos(): Promise<ResultadoSync[]> {
   const servidores = await listarServidoresAtivos()
   const resultados: ResultadoSync[] = []
   for (const s of servidores) resultados.push(await sincronizarServidor(s))
+
+  // Depois de todos os servidores, e não dentro de cada um: um mesmo cliente pode assinar nos
+  // dois, e cadastrar no meio do caminho criaria dois registros para o mesmo CNPJ.
+  const cadastro = await cadastrarClientesPaycore().catch((e) => {
+    console.error('[paycore] cadastro de clientes novos falhou:', e)
+    return null
+  })
+  if (cadastro && (cadastro.criados || cadastro.vinculados)) {
+    console.log(`[paycore] clientes: ${cadastro.criados} criados, ${cadastro.vinculados} vinculados`)
+  }
+
   return resultados
 }
 

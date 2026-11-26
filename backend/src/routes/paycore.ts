@@ -3,6 +3,7 @@ import { prisma } from '../database/client'
 import { authMiddleware } from '../middleware/auth'
 import { sincronizarServidor, sincronizarTodos, normalizarBaseUrl, extrairLista, type ServidorPaycore } from '../utils/paycoreSync'
 import { sqlValorMensalAssinatura } from '../utils/paycoreValor'
+import { cadastrarClientesPaycore } from '../utils/paycoreClientes'
 
 /**
  * Consulta e administração dos dados vindos das plataformas PayCore. A carga em si é feita pela
@@ -141,7 +142,9 @@ export async function paycoreRoutes(app: FastifyInstance) {
   // POST /paycore/sincronizar — puxa agora, sem esperar a rotina da hora
   app.post('/sincronizar', { preHandler: authMiddleware, schema: { tags: ['PayCore'] } }, async (request) => {
     const { servidorId } = request.body as { servidorId?: number }
-    if (!servidorId) return { resultados: await sincronizarTodos() }
+    // sincronizarTodos já cadastra os clientes novos no fim; para um servidor só, o cadastro
+    // vem aqui — é a mesma expectativa de quem clicou em "Sincronizar agora".
+    if (!servidorId) return { resultados: await sincronizarTodos(), cadastro: null }
 
     const [l] = await prisma.$queryRawUnsafe<any[]>(
       `SELECT id, nome, base_url, api_key, ativo FROM paycore_servidor WHERE id = ?`, Number(servidorId),
@@ -150,8 +153,20 @@ export async function paycoreRoutes(app: FastifyInstance) {
     const servidor: ServidorPaycore = {
       id: Number(l.id), nome: l.nome, baseUrl: l.base_url, apiKey: l.api_key, ativo: Number(l.ativo) === 1,
     }
-    return { resultados: [await sincronizarServidor(servidor)] }
+    const resultado = await sincronizarServidor(servidor)
+    const cadastro = await cadastrarClientesPaycore().catch(() => null)
+    return { resultados: [resultado], cadastro }
   })
+
+  /**
+   * Traz para a base própria os clientes que só existem no PayCore, sem esperar a rotina.
+   *
+   * Existe separada da sincronização porque é a pergunta que o usuário faz de verdade —
+   * "cadastra esses clientes para mim" — e porque devolve o que foi feito, nome por nome:
+   * criar cliente é escrita em cadastro, e quem mandou precisa ver o que entrou.
+   */
+  app.post('/clientes/cadastrar-pendentes', { preHandler: authMiddleware, schema: { tags: ['PayCore'] } },
+    async () => cadastrarClientesPaycore())
 
   // ── Consulta ─────────────────────────────────────────────────────
   app.get('/clientes', { preHandler: authMiddleware, schema: { tags: ['PayCore'] } }, async (request) => {

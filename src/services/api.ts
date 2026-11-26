@@ -1085,6 +1085,11 @@ export const api = {
     fetchApi<{ ok: boolean; vendedorId: number | null; vendedorNome: string | null; origem: string | null }>(
       `/paycore/clientes/${customerId}/vendedor`,
       { method: 'PUT', body: JSON.stringify({ usuarioId, motivo }) }),
+  cadastrarClientesPendentesPaycore: () =>
+    fetchApi<{
+      criados: number; vinculados: number; semDocumento: number
+      nomes: string[]; erros: string[]
+    }>('/paycore/clientes/cadastrar-pendentes', { method: 'POST' }),
   getFaturamentoPaycore: (inicio?: string, fim?: string) => {
     const qs = new URLSearchParams()
     if (inicio) qs.set('inicio', inicio)

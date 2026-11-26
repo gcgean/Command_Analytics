@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify'
 import { randomUUID } from 'crypto'
+import { Prisma } from '@prisma/client'
 import { prisma } from '../database/client'
 import { authMiddleware } from '../middleware/auth'
+import { sqlClienteVisivelNaImplantacao } from '../utils/paycoreClientes'
 import { initEtapas } from '../utils/etapas'
 import { initChecklists } from '../utils/checklists'
 import { initServicos } from '../utils/servicos'
@@ -1012,7 +1014,7 @@ async function carregarClientesImplantacao() {
     LEFT JOIN implantacao_responsavel IR ON IR.cliente_id = C.cod_cli
     LEFT JOIN usuario UR ON UR.COD_USU = IR.responsavel_id
     WHERE C.ATIVO = 'S'
-      AND C.cod_cli < 10000000
+      AND ${Prisma.raw(sqlClienteVisivelNaImplantacao('C'))}
       AND C.cod_cla <> 30
     ORDER BY C.cod_cli DESC
   `
@@ -1060,7 +1062,7 @@ async function carregarClientesImplantacao() {
     LEFT JOIN usuario UR ON UR.COD_USU = COALESCE(IRP.responsavel_id, IR.responsavel_id)
     LEFT JOIN usuario UC ON UC.COD_USU = P.criado_por
     WHERE C.ATIVO = 'S'
-      AND C.cod_cli < 10000000
+      AND ${Prisma.raw(sqlClienteVisivelNaImplantacao('C'))}
       AND C.cod_cla <> 30
       AND COALESCE(P.ativo, 1) = 1
     ORDER BY C.cod_cli DESC, P.processo_principal DESC, P.id DESC

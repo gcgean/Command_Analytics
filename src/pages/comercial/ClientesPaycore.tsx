@@ -32,6 +32,7 @@ export function ClientesPaycore() {
   const [faturamento, setFaturamento] = useState<FaturamentoPaycore | null>(null)
   const [carregando, setCarregando] = useState(true)
   const [sincronizando, setSincronizando] = useState(false)
+  const [cadastrando, setCadastrando] = useState(false)
   const [busca, setBusca] = useState('')
   const [filtroServidor, setFiltroServidor] = useState<number | ''>('')
   const [form, setForm] = useState<FormServidor | null>(null)
@@ -92,6 +93,34 @@ export function ClientesPaycore() {
         : 'Vendedor de volta ao automático — vale na próxima sincronização.')
     } catch (e: any) {
       toast.error(e?.message || 'Não foi possível trocar o vendedor.')
+    }
+  }
+
+  /**
+   * Traz para a nossa base os clientes que só existem no PayCore.
+   *
+   * Sem `cod_cli` o cliente não entra na listagem, e sem listagem não há prontuário,
+   * agendamento nem processo para ele. A rotina de hora em hora já faz isso sozinha; o botão é
+   * para quem acabou de cadastrar alguém lá e não quer esperar.
+   */
+  async function cadastrarPendentes() {
+    setCadastrando(true)
+    try {
+      const r = await api.cadastrarClientesPendentesPaycore()
+      const partes: string[] = []
+      if (r.criados) partes.push(`${r.criados} cadastrado${r.criados > 1 ? 's' : ''}`)
+      if (r.vinculados) partes.push(`${r.vinculados} já existia${r.vinculados > 1 ? 'm' : ''} e foi vinculado`)
+      if (!partes.length) partes.push('nada novo para cadastrar')
+      toast.success(partes.join(' · '))
+      if (r.semDocumento) {
+        toast.error(`${r.semDocumento} sem CNPJ no PayCore — preencha lá e repita.`)
+      }
+      for (const e of r.erros.slice(0, 3)) toast.error(e)
+      await carregar()
+    } catch (e: any) {
+      toast.error(e?.message || 'Não foi possível cadastrar os clientes.')
+    } finally {
+      setCadastrando(false)
     }
   }
 
@@ -177,11 +206,20 @@ export function ClientesPaycore() {
             </p>
           </div>
         </div>
-        <Button variant="secondary" disabled={sincronizando} onClick={() => sincronizar()}>
-          {sincronizando
-            ? <><Loader2 className="w-4 h-4 animate-spin" /> Sincronizando...</>
-            : <><RefreshCw className="w-4 h-4" /> Sincronizar agora</>}
-        </Button>
+        <div className="flex gap-2">
+          {totais.semVinculo > 0 && (
+            <Button variant="secondary" disabled={cadastrando} onClick={cadastrarPendentes}>
+              {cadastrando
+                ? <><Loader2 className="w-4 h-4 animate-spin" /> Cadastrando...</>
+                : <><Link2 className="w-4 h-4" /> Cadastrar na nossa base ({totais.semVinculo})</>}
+            </Button>
+          )}
+          <Button variant="secondary" disabled={sincronizando} onClick={() => sincronizar()}>
+            {sincronizando
+              ? <><Loader2 className="w-4 h-4 animate-spin" /> Sincronizando...</>
+              : <><RefreshCw className="w-4 h-4" /> Sincronizar agora</>}
+          </Button>
+        </div>
       </div>
 
       <div className="flex gap-1 border-b border-slate-200 dark:border-slate-700">
