@@ -994,8 +994,14 @@ export const api = {
   verificarServidorAgora: (id: number) => fetchApi<Servidor>(`/servidores/${id}/verificar-agora`, { method: 'POST' }),
   toggleServidorSomenteAdmin: (id: number) => fetchApi<Servidor>(`/servidores/${id}/somente-admin`, { method: 'PATCH' }),
   getAlertasServidor: (id: number) =>
-    fetchApi<Array<{ usuarioId: number; nome: string; temTelegram: boolean; queda: boolean; ram: boolean }>>(`/servidores/${id}/alertas`),
-  salvarAlertasServidor: (id: number, usuarios: Array<{ usuarioId: number; queda: boolean; ram: boolean }>) =>
+    fetchApi<Array<{
+      usuarioId: number; nome: string; temTelegram: boolean
+      queda: boolean; ram: boolean; disco: boolean
+    }>>(`/servidores/${id}/alertas`),
+  salvarAlertasServidor: (
+    id: number,
+    usuarios: Array<{ usuarioId: number; queda: boolean; ram: boolean; disco: boolean }>,
+  ) =>
     fetchApi<{ ok: boolean }>(`/servidores/${id}/alertas`, { method: 'PUT', body: JSON.stringify({ usuarios }) }),
 
   // ─── Conexões ──────────────────────────────────────────────

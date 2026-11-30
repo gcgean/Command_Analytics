@@ -176,7 +176,10 @@ function RankingConsumo({ servidores }: { servidores: ServidorMysql[] }) {
   )
 }
 
-type AlertaUsuario = { usuarioId: number; nome: string; temTelegram: boolean; queda: boolean; ram: boolean }
+type AlertaUsuario = {
+  usuarioId: number; nome: string; temTelegram: boolean
+  queda: boolean; ram: boolean; disco: boolean
+}
 
 function ModalAlertasServidor({ servidor, onClose }: { servidor: ServidorMysql; onClose: () => void }) {
   const [lista, setLista] = useState<AlertaUsuario[]>([])
@@ -192,14 +195,15 @@ function ModalAlertasServidor({ servidor, onClose }: { servidor: ServidorMysql; 
       .finally(() => setCarregando(false))
   }, [servidor.id])
 
-  const marcar = (usuarioId: number, campo: 'queda' | 'ram', valor: boolean) =>
+  const marcar = (usuarioId: number, campo: 'queda' | 'ram' | 'disco', valor: boolean) =>
     setLista(l => l.map(u => (u.usuarioId === usuarioId ? { ...u, [campo]: valor } : u)))
 
   const salvar = async () => {
     setSalvando(true)
     setErro('')
     try {
-      await api.salvarAlertasServidor(servidor.id, lista.map(({ usuarioId, queda, ram }) => ({ usuarioId, queda, ram })))
+      await api.salvarAlertasServidor(servidor.id,
+        lista.map(({ usuarioId, queda, ram, disco }) => ({ usuarioId, queda, ram, disco })))
       onClose()
     } catch (e: any) {
       setErro(e?.message || 'Falha ao salvar.')
@@ -212,7 +216,7 @@ function ModalAlertasServidor({ servidor, onClose }: { servidor: ServidorMysql; 
   // Marcados primeiro, pra ver de cara quem já recebe sem rolar a lista toda.
   const visiveis = lista
     .filter(u => !termo || u.nome.toLowerCase().includes(termo))
-    .sort((a, b) => Number(b.queda || b.ram) - Number(a.queda || a.ram))
+    .sort((a, b) => Number(b.queda || b.ram || b.disco) - Number(a.queda || a.ram || a.disco))
 
   return (
     <Modal isOpen onClose={onClose} title={`Alertas no Telegram — ${servidor.nome ?? 'Servidor'}`} size="lg">
@@ -220,6 +224,8 @@ function ModalAlertasServidor({ servidor, onClose }: { servidor: ServidorMysql; 
         <p className="text-xs text-slate-500">
           Queda: avisa quando o servidor fica sem responder em 2 verificações seguidas (~10 min) e quando volta.
           RAM: avisa quando a memória passa de 90% em 2 verificações seguidas e quando normaliza (abaixo de 85%).
+          Disco: avisa quando o uso passa de 90% e de novo se chegar a 95% — disco cheio não desce
+          sozinho, então o segundo aviso existe para não deixar o primeiro ser esquecido.
         </p>
         <div className="relative">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -229,17 +235,21 @@ function ModalAlertasServidor({ servidor, onClose }: { servidor: ServidorMysql; 
           <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 text-blue-500 animate-spin" /></div>
         ) : (
           <div className="max-h-[50vh] overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-lg divide-y divide-slate-200 dark:divide-slate-700">
-            <div className="grid grid-cols-[1fr_80px_80px] px-3 py-2 text-xs font-semibold text-slate-500 sticky top-0 bg-white dark:bg-slate-800">
-              <span>Usuário</span><span className="text-center">Queda</span><span className="text-center">RAM</span>
+            <div className="grid grid-cols-[1fr_80px_80px_80px] px-3 py-2 text-xs font-semibold text-slate-500 sticky top-0 bg-white dark:bg-slate-800">
+              <span>Usuário</span>
+              <span className="text-center">Queda</span>
+              <span className="text-center">RAM</span>
+              <span className="text-center">Disco</span>
             </div>
             {visiveis.map(u => (
-              <div key={u.usuarioId} className="grid grid-cols-[1fr_80px_80px] items-center px-3 py-2 text-sm">
+              <div key={u.usuarioId} className="grid grid-cols-[1fr_80px_80px_80px] items-center px-3 py-2 text-sm">
                 <div className="min-w-0">
                   <p className="truncate text-slate-800 dark:text-slate-200">{u.nome}</p>
                   {!u.temTelegram && <p className="text-xs text-amber-500">Sem Telegram conectado — não vai receber</p>}
                 </div>
                 <input type="checkbox" className="accent-blue-600 justify-self-center w-4 h-4" checked={u.queda} onChange={e => marcar(u.usuarioId, 'queda', e.target.checked)} />
                 <input type="checkbox" className="accent-blue-600 justify-self-center w-4 h-4" checked={u.ram} onChange={e => marcar(u.usuarioId, 'ram', e.target.checked)} />
+                <input type="checkbox" className="accent-blue-600 justify-self-center w-4 h-4" checked={u.disco} onChange={e => marcar(u.usuarioId, 'disco', e.target.checked)} />
               </div>
             ))}
             {visiveis.length === 0 && <p className="text-center text-sm text-slate-500 py-6">Nenhum usuário encontrado.</p>}
@@ -454,7 +464,9 @@ export function Servidores() {
                     <div className="col-span-2">
                       <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 mb-1">
                         <span className="flex items-center gap-1"><HardDrive size={11} /> Disco {s.driveDisco ?? ''}</span>
-                        <span>{discoUsado.toFixed(1)}GB / {discoTotal.toFixed(1)}GB livres</span>
+                        {/* O número é o espaço USADO — dizia "livres" e contava a história ao contrário:
+                            um disco em 88% aparecia como se estivesse quase todo vago. */}
+                        <span>{discoUsado.toFixed(1)}GB de {discoTotal.toFixed(1)}GB usados</span>
                       </div>
                       <MetricBar val={discoPer} cor="bg-cyan-500" />
                     </div>

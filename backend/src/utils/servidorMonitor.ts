@@ -141,9 +141,15 @@ export async function pollServidor(servidorId: number): Promise<void> {
     } as never,
   })
 
+  // O agente informa espaco livre; o alerta fala em uso, que e como a tela mostra e como a
+  // pessoa pensa ("o disco esta em 90%").
+  const discoPercent = resultado.discoTotal && resultado.discoTotal > 0 && resultado.discoLivre !== null
+    ? ((resultado.discoTotal - resultado.discoLivre) / resultado.discoTotal) * 100
+    : null
+
   // Servidor desativado ainda pode ser checado na mão pela tela — esse não deve gerar alerta.
   if (!servidor.desativado) {
-    await avaliarAlertasServidor(servidor, resultado).catch((e) =>
+    await avaliarAlertasServidor(servidor, { ...resultado, discoPercent }).catch((e) =>
       console.warn(`⚠ Falha ao avaliar alertas do servidor ${servidorId}:`, e?.message),
     )
   }
