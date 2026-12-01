@@ -397,6 +397,8 @@ export interface ResultadoSync {
   aplicacoes: number
   clientes: number
   assinaturas: number
+  /** Linhas apagadas por não existirem mais no PayCore. */
+  assinaturasRemovidas?: number
   pagamentos: number
   erro?: string
 }
@@ -467,6 +469,33 @@ export async function sincronizarServidor(servidor: ServidorPaycore): Promise<Re
         texto(s.status, 30), texto(s.paymentMethod, 30), data(s.startDate), data(s.nextRenewal),
       )
       resultado.assinaturas += 1
+    }
+
+    // Assinatura que sumiu da origem tem que sumir daqui.
+    //
+    // O laço acima só insere e atualiza. Quando alguém refaz uma assinatura no PayCore — emite o
+    // boleto, não recebe, apaga e cadastra de novo —, a antiga desaparece de lá e a linha fica
+    // aqui para sempre. O cliente passa a aparecer duas vezes no Boletim e a mensalidade conta em
+    // dobro na meta, como aconteceu com a LIVIA BAGS em novembro/2026.
+    //
+    // A guarda existe porque apagar pelo que NÃO veio é perigoso: se a API devolvesse 200 com
+    // meia lista, a limpeza levaria junto assinatura viva. Então só roda quando a busca trouxe
+    // pelo menos metade do que já está gravado; fora disso avisa e não encosta em nada.
+    const idsVivos = assinaturas.map((s: any) => texto(s.id, 80)).filter(Boolean) as string[]
+    const [{ c: jaGravadas }] = await prisma.$queryRawUnsafe<any[]>(
+      `SELECT COUNT(*) AS c FROM paycore_assinatura WHERE servidor_id = ?`, servidor.id)
+    if (idsVivos.length > 0 && idsVivos.length >= Number(jaGravadas) / 2) {
+      const marcadores = idsVivos.map(() => '?').join(',')
+      const removidas = await prisma.$executeRawUnsafe(
+        `DELETE FROM paycore_assinatura
+          WHERE servidor_id = ? AND subscription_id NOT IN (${marcadores})`,
+        servidor.id, ...idsVivos)
+      if (removidas > 0) {
+        resultado.assinaturasRemovidas = Number(removidas)
+        console.log(`✓ ${servidor.nome}: ${removidas} assinatura(s) que não existem mais no PayCore foram removidas.`)
+      }
+    } else if (idsVivos.length > 0) {
+      console.warn(`⚠ ${servidor.nome}: a API trouxe ${idsVivos.length} assinaturas contra ${jaGravadas} gravadas — limpeza adiada por segurança.`)
     }
 
     // ── Pagamentos (o faturamento de fato) ──
