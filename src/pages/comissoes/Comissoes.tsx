@@ -47,7 +47,7 @@ export function Comissoes() {
   const [salvandoRegras, setSalvandoRegras] = useState(false)
   const [premioCampeao, setPremioCampeao] = useState(0)
   const [premioAtendente, setPremioAtendente] = useState(0)
-  const [minAtend, setMinAtend] = useState(200)
+  const [minAtend, setMinAtend] = useState(300)
   const [atendentes, setAtendentes] = useState<RankingAtendimento[]>([])
   const [totalCertificados, setTotalCertificados] = useState({ comissao: 0, emitido: 0 })
   const [colaboradores, setColaboradores] = useState<Array<{ id: number; nome: string }>>([])

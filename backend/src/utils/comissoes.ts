@@ -418,7 +418,7 @@ export async function apurar(
     mesEncerrado ? campeoesDeUpgrade(inicio, fim).catch(() => [] as number[]) : [] as number[],
     valorPremioCampeao().catch(() => 0),
     valorPremioAtendente().catch(() => 0),
-    minimoAtendimentos().catch(() => 200),
+    minimoAtendimentos().catch(() => 300),
   ])
   // Só vale a consulta do ranking quando o prêmio está ligado.
   const melhores = premioAtendente > 0 && mesEncerrado

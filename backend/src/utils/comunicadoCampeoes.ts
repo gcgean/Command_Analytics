@@ -78,7 +78,7 @@ export async function textoCampeoes(
     campeoesDeUpgrade(inicio, fim).catch(() => [] as number[]),
     valorPremioCampeao().catch(() => 0),
     valorPremioAtendente().catch(() => 0),
-    minimoAtendimentos().catch(() => 200),
+    minimoAtendimentos().catch(() => 300),
   ])
 
   const ranking = await rankingAtendimentos(inicio, fim, minAtend).catch(() => [])

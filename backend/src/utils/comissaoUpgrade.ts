@@ -193,5 +193,5 @@ async function gravarConfig(chave: string, valor: number): Promise<void> {
 
 export const valorPremioAtendente = () => lerConfig(CHAVE_PREMIO_ATEND, 0)
 export const salvarPremioAtendente = (v: number) => gravarConfig(CHAVE_PREMIO_ATEND, v)
-export const minimoAtendimentos = () => lerConfig(CHAVE_MIN_ATEND, 200)
+export const minimoAtendimentos = () => lerConfig(CHAVE_MIN_ATEND, 300)
 export const salvarMinimoAtendimentos = (v: number) => gravarConfig(CHAVE_MIN_ATEND, v)
