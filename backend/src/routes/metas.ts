@@ -224,7 +224,8 @@ export async function metasRoutes(app: FastifyInstance) {
             ON pc.servidor_id = a.servidor_id AND pc.customer_id = a.customer_id
           LEFT JOIN cliente c ON c.cod_cli = pc.cod_cli
           WHERE DATE(a.inicio) BETWEEN ${ini} AND ${fim}
-            AND (c.cod_cli IS NULL OR NOT (DATE(c.DATACADASTRO_CLI) BETWEEN ${ini} AND ${fim}))
+            AND (c.cod_cli IS NULL OR c.cod_cli >= 10000000
+                 OR NOT (DATE(c.DATACADASTRO_CLI) BETWEEN ${ini} AND ${fim}))
             AND ${semExcluidosDaMeta('a')}
         `.catch(() => [{ vPay: 0 }]),
       ])
@@ -302,6 +303,12 @@ export async function metasRoutes(app: FastifyInstance) {
     // assinaturas que começaram no período — não o caixa recebido, que é outra unidade.
     // Assinatura de cliente que já foi contado como "novo" aqui fica de fora, senão a mesma
     // receita entraria duas vezes na meta.
+    //
+    // A faixa 10.000.000+ é a exceção, e ela não é detalhe: quem assina pelo PayCore é cadastrado
+    // na nossa base pela rotina automática, com a data de hoje. A contagem de clientes novos
+    // ignora essa faixa (`cod_cli < 10000000`), então sem esta ressalva a assinatura saía da conta
+    // do PayCore por "já ter sido contada" num lugar onde nunca foi — e a venda sumia inteira.
+    // Em dezembro/2026 eram R$ 2.115,50 em 17 assinaturas, 11 delas da mesma vendedora.
     const [paycoreRow] = await prisma.$queryRawUnsafe<any[]>(
       `SELECT COUNT(*) AS qtd, COALESCE(SUM(${sqlValorMensalAssinatura('a')}), 0) AS valor
          FROM paycore_assinatura a
@@ -309,7 +316,8 @@ export async function metasRoutes(app: FastifyInstance) {
            ON pc.servidor_id = a.servidor_id AND pc.customer_id = a.customer_id
          LEFT JOIN cliente c ON c.cod_cli = pc.cod_cli
         WHERE DATE(a.inicio) BETWEEN ? AND ?
-          AND (c.cod_cli IS NULL OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
+          AND (c.cod_cli IS NULL OR c.cod_cli >= 10000000
+               OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
           AND ${sqlSemExcluidosDaMeta('a')}`,
       dataIni, dataFim, dataIni, dataFim,
     ).catch((err) => { console.error('Erro PayCore (meta):', err); return [{ qtd: 0, valor: 0 }] })
@@ -327,7 +335,8 @@ export async function metasRoutes(app: FastifyInstance) {
       `SELECT a.subscription_id, a.cliente_nome, a.app_nome, a.plano,
               ${sqlValorMensalAssinatura('a')} AS valor, a.inicio, a.status,
               s.nome AS servidor, pc.cod_cli, pc.vendedor_nome,
-              (c.cod_cli IS NOT NULL AND DATE(c.DATACADASTRO_CLI) BETWEEN ? AND ?) AS jaContado,
+              (c.cod_cli IS NOT NULL AND c.cod_cli < 10000000
+                AND DATE(c.DATACADASTRO_CLI) BETWEEN ? AND ?) AS jaContado,
               NOT (${sqlSemExcluidosDaMeta('a')}) AS excluido
          FROM paycore_assinatura a
          LEFT JOIN paycore_servidor s ON s.id = a.servidor_id
@@ -367,7 +376,8 @@ export async function metasRoutes(app: FastifyInstance) {
              ON pc.servidor_id = a.servidor_id AND pc.customer_id = a.customer_id
            LEFT JOIN cliente c ON c.cod_cli = pc.cod_cli
           WHERE DATE(a.inicio) BETWEEN ? AND ?
-            AND (c.cod_cli IS NULL OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
+            AND (c.cod_cli IS NULL OR c.cod_cli >= 10000000
+               OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
             AND ${sqlSemExcluidosDaMeta('a')}
        ) x WHERE dia IS NOT NULL GROUP BY dia ORDER BY dia`,
       dataIni, dataFim, dataIni, dataFim, dataIni, dataFim, dataIni, dataFim,
@@ -391,7 +401,8 @@ export async function metasRoutes(app: FastifyInstance) {
            ON pc.servidor_id = a.servidor_id AND pc.customer_id = a.customer_id
          LEFT JOIN cliente c ON c.cod_cli = pc.cod_cli
         WHERE DATE(a.inicio) BETWEEN ? AND ?
-          AND (c.cod_cli IS NULL OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
+          AND (c.cod_cli IS NULL OR c.cod_cli >= 10000000
+               OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
         GROUP BY servidor, produto, plano, a.periodicidade
         ORDER BY valor DESC`,
       dataIni, dataFim, dataIni, dataFim,
@@ -406,7 +417,8 @@ export async function metasRoutes(app: FastifyInstance) {
            ON pc.servidor_id = a.servidor_id AND pc.customer_id = a.customer_id
          LEFT JOIN cliente c ON c.cod_cli = pc.cod_cli
         WHERE DATE(a.inicio) BETWEEN ? AND ?
-          AND (c.cod_cli IS NULL OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
+          AND (c.cod_cli IS NULL OR c.cod_cli >= 10000000
+               OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
         GROUP BY vendedor`,
       dataIni, dataFim, dataIni, dataFim,
     ).catch(() => [] as any[])

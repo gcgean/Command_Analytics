@@ -47,7 +47,8 @@ export async function receitaNovaDoPeriodo(dataIni: string, dataFim: string) {
            ON pc.servidor_id = a.servidor_id AND pc.customer_id = a.customer_id
          LEFT JOIN cliente c ON c.cod_cli = pc.cod_cli
         WHERE DATE(a.inicio) BETWEEN ? AND ?
-          AND (c.cod_cli IS NULL OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
+          AND (c.cod_cli IS NULL OR c.cod_cli >= 10000000
+            OR DATE(c.DATACADASTRO_CLI) NOT BETWEEN ? AND ?)
           AND ${sqlSemExcluidosDaMeta('a')}`,
       dataIni, dataFim, dataIni, dataFim).catch(() => [{ qtd: 0, valor: 0 }]),
   ])
