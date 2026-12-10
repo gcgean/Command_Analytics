@@ -1013,9 +1013,13 @@ async function carregarClientesImplantacao() {
     ) PI ON PI.id_cli = C.cod_cli
     LEFT JOIN implantacao_responsavel IR ON IR.cliente_id = C.cod_cli
     LEFT JOIN usuario UR ON UR.COD_USU = IR.responsavel_id
+    -- COALESCE no cod_cla: sem ele, cliente sem classe preenchida some da tela.
+    -- NULL <> 30 nao e falso, e NULL, e a linha inteira cai fora do WHERE. O processo continua
+    -- existindo e a trava de duplicidade o encontra, entao a tela dizia "ja possui processo" para
+    -- um processo que ninguem conseguia achar. Quem vem do PayCore nasce sem classe.
     WHERE C.ATIVO = 'S'
       AND ${Prisma.raw(sqlClienteVisivelNaImplantacao('C'))}
-      AND C.cod_cla <> 30
+      AND COALESCE(C.cod_cla, 0) <> 30
     ORDER BY C.cod_cli DESC
   `
 
@@ -1063,7 +1067,7 @@ async function carregarClientesImplantacao() {
     LEFT JOIN usuario UC ON UC.COD_USU = P.criado_por
     WHERE C.ATIVO = 'S'
       AND ${Prisma.raw(sqlClienteVisivelNaImplantacao('C'))}
-      AND C.cod_cla <> 30
+      AND COALESCE(C.cod_cla, 0) <> 30
       AND COALESCE(P.ativo, 1) = 1
     ORDER BY C.cod_cli DESC, P.processo_principal DESC, P.id DESC
   `
