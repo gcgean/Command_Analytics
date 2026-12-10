@@ -1466,7 +1466,17 @@ export async function agendaRoutes(app: FastifyInstance) {
     const dataFinal = data !== undefined ? data : (dadosAntes?.data ?? null)
     const horaInicioFinal = horaInicio !== undefined ? horaInicio : (dadosAntes?.horaInicio ?? null)
     const duracaoFinal = duracao !== undefined ? duracao : (dadosAntes?.duracao ?? 60)
-    if (tecnicoFinal && dataFinal && horaInicioFinal) {
+    // So revalida a janela quando o agendamento realmente muda de lugar na agenda.
+    // Sem isso, corrigir apenas o cliente ou a descricao de um agendamento antigo
+    // era recusado por bloqueios criados depois dele (ex.: uma semana de treinamento
+    // lancada sobre uma data ja atendida).
+    const janelaMudou =
+      (tecnicoId !== undefined && Number(tecnicoFinal) !== Number(dadosAntes?.tecnicoId ?? 0)) ||
+      (data !== undefined && String(dataFinal) !== String(dadosAntes?.data ?? '')) ||
+      (horaInicio !== undefined && String(horaInicioFinal) !== String(dadosAntes?.horaInicio ?? '')) ||
+      (duracao !== undefined && Number(duracaoFinal ?? 0) !== Number(dadosAntes?.duracao ?? 0))
+
+    if (janelaMudou && tecnicoFinal && dataFinal && horaInicioFinal) {
       const janelaOk = await validarJanelaAgendamentoProgramado({
         tecnicoId: Number(tecnicoFinal),
         data: String(dataFinal),
