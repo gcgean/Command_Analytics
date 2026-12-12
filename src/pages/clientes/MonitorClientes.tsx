@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  AlertTriangle, CheckCircle, CloudOff, Database, HardDriveDownload,
-  Loader2, RefreshCcw, Search, ShoppingCart, XCircle,
+  AlertTriangle, CheckCircle, ChevronDown, ChevronRight, CloudOff, Copy, Database,
+  HardDriveDownload, Loader2, RefreshCcw, Search, ShoppingCart, XCircle,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { Card } from '../../components/ui/Card'
@@ -56,6 +56,7 @@ export function MonitorClientes() {
   const [diasBackup, setDiasBackup] = useState(2)
   const [busca, setBusca] = useState('')
   const [buscaAplicada, setBuscaAplicada] = useState('')
+  const [expandida, setExpandida] = useState<string | null>(null)
 
   const carregar = useCallback(async () => {
     setLoading(true)
@@ -94,6 +95,15 @@ export function MonitorClientes() {
 
   function abrirCliente(item: MonitorBackupItem) {
     navigate(`/clientes/${item.clienteId}`)
+  }
+
+  async function copiar(texto: string, oque: string) {
+    try {
+      await navigator.clipboard.writeText(texto)
+      toast.success(`${oque} copiado.`)
+    } catch {
+      toast.error('O navegador não deixou copiar. Selecione o texto na tela.')
+    }
   }
 
   return (
@@ -200,6 +210,7 @@ export function MonitorClientes() {
             <table className="w-full text-sm">
               <thead>
                 <tr>
+                  <th className="table-header w-8" aria-label="Detalhes" />
                   {['Cliente', 'Instalação (pasta no FTP)', 'Última venda', 'Último envio', 'Sem backup', 'Banco', 'Situação'].map((h) => (
                     <th key={h} className="table-header whitespace-nowrap">{h}</th>
                   ))}
@@ -209,11 +220,23 @@ export function MonitorClientes() {
                 {itens.map((item, i) => {
                   const badge = SITUACAO_BADGE[item.situacao] ?? SITUACAO_BADGE.ok
                   const erro = resumirErro(item.erroBackup)
+                  const chave = `${item.clienteId}-${item.codEmp ?? 0}-${i}`
+                  const aberta = expandida === chave
                   return (
+                    <Fragment key={chave}>
                     <tr
-                      key={`${item.clienteId}-${item.codEmp ?? 0}-${i}`}
                       className="border-t border-slate-100 dark:border-slate-700/60 hover:bg-slate-50 dark:hover:bg-slate-700/30"
                     >
+                      <td className="table-cell align-top">
+                        <button
+                          onClick={() => setExpandida(aberta ? null : chave)}
+                          className="p-1 rounded text-slate-400 hover:text-blue-500 hover:bg-blue-500/10"
+                          title={aberta ? 'Fechar detalhes' : 'Ver caminho completo e erro'}
+                          aria-expanded={aberta}
+                        >
+                          {aberta ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                        </button>
+                      </td>
                       <td className="table-cell">
                         <button
                           onClick={() => abrirCliente(item)}
@@ -268,6 +291,73 @@ export function MonitorClientes() {
                         </span>
                       </td>
                     </tr>
+                    {aberta && (
+                      <tr className="bg-slate-50 dark:bg-slate-900/40">
+                        <td />
+                        <td colSpan={6} className="px-4 py-3 space-y-3">
+                          <div>
+                            <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">
+                              Pasta no FTP da Command
+                            </p>
+                            <div className="flex items-start gap-2">
+                              <code className="flex-1 text-xs break-all text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1.5">
+                                {item.pasta || '—'}
+                              </code>
+                              {item.pasta && (
+                                <button
+                                  onClick={() => copiar(item.pasta as string, 'Caminho da pasta')}
+                                  className="p-1.5 rounded text-slate-400 hover:text-blue-500 hover:bg-blue-500/10"
+                                  title="Copiar caminho"
+                                >
+                                  <Copy className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {item.erroBackup && (
+                            <div>
+                              <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">
+                                Erro relatado pelo sistema do cliente
+                              </p>
+                              <div className="flex items-start gap-2">
+                                <pre className="flex-1 text-xs whitespace-pre-wrap break-all text-rose-700 dark:text-rose-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1.5">
+{item.erroBackup}
+                                </pre>
+                                <button
+                                  onClick={() => copiar(item.erroBackup as string, 'Erro')}
+                                  className="p-1.5 rounded text-slate-400 hover:text-blue-500 hover:bg-blue-500/10"
+                                  title="Copiar erro"
+                                >
+                                  <Copy className="w-4 h-4" />
+                                </button>
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-1">
+                                Quando a falha é no banco, o caminho do arquivo .FDB na máquina do cliente aparece nessa mensagem.
+                              </p>
+                            </div>
+                          )}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                            <div>
+                              <p className="text-slate-500">Último backup gerado</p>
+                              <p className="text-slate-700 dark:text-slate-200">{exibirData(item.ultimoBackup)}</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500">Última sincronização</p>
+                              <p className="text-slate-700 dark:text-slate-200">{exibirData(item.ultimaSincronizacao)}</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500">Versão retaguarda</p>
+                              <p className="text-slate-700 dark:text-slate-200">{item.versaoRetaguarda || '—'}</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500">Caixas ativos</p>
+                              <p className="text-slate-700 dark:text-slate-200">{item.caixas ?? '—'}</p>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   )
                 })}
               </tbody>
