@@ -15,7 +15,7 @@ const routeTitles: Record<string, string> = {
   '/atendimentos/solicitacoes': 'Mapa de Solicitações',
   '/agenda': 'Agenda',
   '/clientes': 'Clientes',
-  '/clientes/monitor': 'Monitor de Clientes',
+  '/clientes/monitor': 'Monitor de Backup',
   '/planos': 'Planos',
   '/planos/assinaturas': 'Assinaturas',
   '/implantacao': 'Pipeline de Implantação',
