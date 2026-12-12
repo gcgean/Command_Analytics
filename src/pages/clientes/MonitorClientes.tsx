@@ -1,163 +1,285 @@
-import { useState, useEffect } from 'react'
-import { AlertTriangle, CheckCircle, XCircle, Wifi, RefreshCw, Monitor, Loader2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  AlertTriangle, CheckCircle, CloudOff, Database, HardDriveDownload,
+  Loader2, RefreshCcw, Search, ShoppingCart, XCircle,
+} from 'lucide-react'
+import clsx from 'clsx'
+import { Card } from '../../components/ui/Card'
+import { Button } from '../../components/ui/Button'
+import { Select } from '../../components/ui/Select'
+import { useToast } from '../../components/ui/Toast'
 import { api } from '../../services/api'
-import type { Cliente } from '../../types'
+import type { MonitorBackup, MonitorBackupItem, SituacaoBackup } from '../../types'
 
-// Note: MySQL clientes table has no ultimoFTP/ultimoBackup/certificadoVencimento/versaoSistema/conexoes/caixas
-// Those fields default to undefined → safe fallbacks used throughout
+type Filtro = 'problemas' | 'erro' | 'atrasado' | 'nunca' | 'ok' | 'todos'
 
-function diasDesde(data: string) {
-  return Math.floor((Date.now() - new Date(data).getTime()) / 86400000)
+const SITUACAO_BADGE: Record<SituacaoBackup, { label: string; classe: string }> = {
+  erro: { label: 'Erro no backup', classe: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300' },
+  nunca: { label: 'Nunca enviou', classe: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300' },
+  atrasado: { label: 'Atrasado', classe: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300' },
+  ok: { label: 'Em dia', classe: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' },
 }
 
-function statusDias(dias: number) {
-  if (dias <= 1) return 'text-emerald-400'
-  if (dias <= 7) return 'text-amber-400'
-  return 'text-red-400'
+const JANELAS_VENDA = [3, 7, 15, 30]
+const TOLERANCIAS = [1, 2, 3, 7]
+
+/** "2026-12-11 18:47" → "11/12 18:47". A string já vem no horário do servidor. */
+function exibirData(valor: string | null): string {
+  if (!valor) return '—'
+  const [data, hora = ''] = valor.split(' ')
+  const [ano, mes, dia] = data.split('-')
+  if (!ano || !mes || !dia) return valor
+  const anoCurto = ano.slice(2)
+  return `${dia}/${mes}/${anoCurto}${hora ? ` ${hora}` : ''}`
 }
 
-function certStatus(validade: string) {
-  const dias = Math.floor((new Date(validade).getTime() - Date.now()) / 86400000)
-  if (dias > 60) return { cor: 'text-emerald-400', label: `${dias}d` }
-  if (dias > 30) return { cor: 'text-amber-400', label: `${dias}d` }
-  return { cor: 'text-red-400', label: `${dias}d` }
+function exibirTamanho(mb: number | null): string {
+  if (mb == null || mb <= 0) return '—'
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`
+}
+
+/** As mensagens do Delphi vêm longas e com quebras; a tabela mostra a primeira linha. */
+function resumirErro(erro: string | null): string {
+  if (!erro) return ''
+  return erro.replace(/\s+/g, ' ').trim()
 }
 
 export function MonitorClientes() {
-  const [clientes, setClientes] = useState<Cliente[]>([])
+  const navigate = useNavigate()
+  const { toast } = useToast()
+
+  const [dados, setDados] = useState<MonitorBackup | null>(null)
   const [loading, setLoading] = useState(true)
-  const [aba, setAba] = useState<'atualizacao' | 'geral' | 'caixas'>('geral')
+  const [filtro, setFiltro] = useState<Filtro>('problemas')
+  const [diasVenda, setDiasVenda] = useState(7)
+  const [diasBackup, setDiasBackup] = useState(2)
+  const [busca, setBusca] = useState('')
+  const [buscaAplicada, setBuscaAplicada] = useState('')
 
-  useEffect(() => {
-    api.getClientes().then((data: any) => {
-      setClientes(Array.isArray(data) ? data : [])
+  const carregar = useCallback(async () => {
+    setLoading(true)
+    try {
+      const data = await api.getMonitorBackup({
+        diasVenda,
+        diasBackup,
+        situacao: filtro,
+        search: buscaAplicada || undefined,
+      })
+      setDados(data)
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível carregar o monitor de backup.')
+    } finally {
       setLoading(false)
-    }).catch(() => setLoading(false))
-  }, [])
+    }
+  }, [diasVenda, diasBackup, filtro, buscaAplicada, toast])
 
-  if (loading) return (
-    <div className="flex items-center justify-center h-64">
-      <div className="flex flex-col items-center gap-3">
-        <Loader2 className="w-8 h-8 text-blue-500 animate-spin" />
-        <p className="text-sm text-slate-500 dark:text-slate-400">Carregando...</p>
-      </div>
-    </div>
+  useEffect(() => { carregar() }, [carregar])
+
+  const resumo = dados?.resumo
+  const itens = dados?.itens ?? []
+
+  const emDia = useMemo(
+    () => Math.max((resumo?.instalacoes ?? 0) - (resumo?.comProblema ?? 0), 0),
+    [resumo],
   )
 
-  const semAtualizacao = clientes.filter(c => c.ultimoFTP && diasDesde(c.ultimoFTP) > 3)
-  const comErroBkp = clientes.filter(c => c.ultimoBackup && diasDesde(c.ultimoBackup) > 1)
-  const certVencendo = clientes.filter(c => {
-    if (!c.certificadoVencimento) return false
-    const dias = Math.floor((new Date(c.certificadoVencimento).getTime() - Date.now()) / 86400000)
-    return dias <= 30
-  })
+  const cartoes: Array<{ chave: Filtro; label: string; valor: number; icon: typeof CloudOff; cor: string; nota: string }> = [
+    { chave: 'todos', label: 'Vendendo no período', valor: resumo?.instalacoes ?? 0, icon: ShoppingCart, cor: 'text-slate-600 dark:text-slate-300', nota: `${resumo?.clientes ?? 0} clientes` },
+    { chave: 'problemas', label: 'Com problema de backup', valor: resumo?.comProblema ?? 0, icon: AlertTriangle, cor: 'text-rose-600 dark:text-rose-400', nota: `${resumo?.clientesComProblema ?? 0} clientes` },
+    { chave: 'erro', label: 'Backup com erro', valor: resumo?.comErro ?? 0, icon: XCircle, cor: 'text-rose-600 dark:text-rose-400', nota: 'o sistema reportou falha' },
+    { chave: 'atrasado', label: `Sem subir há +${diasBackup}d`, valor: resumo?.atrasadas ?? 0, icon: CloudOff, cor: 'text-amber-600 dark:text-amber-400', nota: 'sem erro, simplesmente parou' },
+    { chave: 'ok', label: 'Em dia', valor: emDia, icon: CheckCircle, cor: 'text-emerald-600 dark:text-emerald-400', nota: 'backup chegou no FTP' },
+  ]
+
+  function abrirCliente(item: MonitorBackupItem) {
+    navigate(`/clientes/${item.clienteId}`)
+  }
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Monitor de Clientes</h1>
-          <p className="text-slate-600 dark:text-slate-400 text-sm mt-1">Monitoramento técnico em tempo real</p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 bg-blue-500/10 rounded-lg">
+            <HardDriveDownload className="w-6 h-6 text-blue-500" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Monitor de Backup</h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Clientes que estão vendendo no sistema mas cujo backup não está chegando no FTP da Command.
+            </p>
+          </div>
         </div>
-        <button className="btn-primary" onClick={() => { setLoading(true); api.getClientes().then((d: any) => { setClientes(Array.isArray(d) ? d : []); setLoading(false) }).catch(() => setLoading(false)) }}>
-          <RefreshCw size={16} /> Atualizar
-        </button>
+        <Button variant="secondary" onClick={carregar} disabled={loading}>
+          <RefreshCcw className={clsx('w-4 h-4 mr-2', loading && 'animate-spin')} />
+          Atualizar
+        </Button>
       </div>
 
-      {/* Resumo */}
-      <div className="grid grid-cols-4 gap-4">
-        {[
-          { label: 'Clientes Ativos', valor: clientes.filter(c => c.ativo === 'S').length.toString(), icon: Monitor, cor: 'text-blue-400' },
-          { label: 'Sem Atualização (+3d)', valor: semAtualizacao.length.toString(), icon: AlertTriangle, cor: 'text-amber-400' },
-          { label: 'Backup Atrasado', valor: comErroBkp.length.toString(), icon: XCircle, cor: 'text-red-400' },
-          { label: 'Cert. Vencendo (30d)', valor: certVencendo.length.toString(), icon: AlertTriangle, cor: 'text-orange-400' },
-        ].map(k => (
-          <div key={k.label} className="card flex items-center gap-4">
-            <div className={`p-3 rounded-lg bg-slate-200 dark:bg-slate-700 ${k.cor}`}><k.icon size={22} /></div>
-            <div>
-              <p className="text-2xl font-bold text-slate-900 dark:text-slate-100">{k.valor}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{k.label}</p>
+      {/* Cartões — clicar filtra a lista */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {cartoes.map((c) => {
+          const ativo = filtro === c.chave
+          return (
+            <button
+              key={c.chave}
+              onClick={() => setFiltro(c.chave)}
+              className={clsx(
+                'text-left rounded-xl border p-4 transition-colors',
+                ativo
+                  ? 'border-blue-400 bg-blue-50 dark:border-blue-500/50 dark:bg-blue-500/10'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-blue-300 dark:hover:border-blue-500/40',
+              )}
+            >
+              <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide flex items-center gap-1">
+                <c.icon className="w-3.5 h-3.5" /> {c.label}
+              </p>
+              <p className={clsx('text-2xl font-bold mt-1', c.cor)}>{c.valor}</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">{c.nota}</p>
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Filtros */}
+      <Card padding="sm">
+        <div className="flex flex-col lg:flex-row gap-3 lg:items-end">
+          <div className="flex-1">
+            <label className="block text-sm font-medium text-slate-600 dark:text-slate-300 mb-1.5">Buscar</label>
+            <div className="relative">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') setBuscaAplicada(busca.trim()) }}
+                onBlur={() => setBuscaAplicada(busca.trim())}
+                placeholder="Cliente, cidade, pasta do FTP ou código"
+                className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
             </div>
           </div>
-        ))}
-      </div>
-
-      {/* Abas */}
-      <div className="flex gap-2 border-b border-slate-200 dark:border-slate-700 pb-0">
-        {(['geral', 'atualizacao'] as const).map(a => (
-          <button key={a} onClick={() => setAba(a)}
-            className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${aba === a ? 'border-blue-500 text-blue-600 dark:text-blue-400' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}>
-            {a === 'geral' ? 'Dados Gerais' : 'Sem Atualização'}
-          </button>
-        ))}
-      </div>
-
-      {/* Aba Geral */}
-      {aba === 'geral' && (
-        <div className="card overflow-x-auto p-0">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-700">
-                {['Cliente', 'Versão', 'Últ. FTP', 'Últ. Backup', 'Conexões', 'Caixas', 'Cert. Digital', 'Status'].map(h => (
-                  <th key={h} className="table-header text-left">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {clientes.map(c => {
-                const diasFtp = c.ultimoFTP ? diasDesde(c.ultimoFTP) : 999
-                const diasBkp = c.ultimoBackup ? diasDesde(c.ultimoBackup) : 999
-                const cert = c.certificadoVencimento ? certStatus(c.certificadoVencimento) : { cor: 'text-slate-400', label: '—' }
-                return (
-                  <tr key={c.id} className="table-row">
-                    <td className="table-cell font-medium text-slate-900 dark:text-slate-100">{c.nome}</td>
-                    <td className="table-cell"><span className="badge bg-blue-500/20 text-blue-300">{c.versaoSistema || '—'}</span></td>
-                    <td className={`table-cell font-medium ${statusDias(diasFtp)}`}>{diasFtp === 0 ? 'Hoje' : `${diasFtp}d atrás`}</td>
-                    <td className={`table-cell font-medium ${statusDias(diasBkp)}`}>{diasBkp === 0 ? 'Hoje' : `${diasBkp}d atrás`}</td>
-                    <td className="table-cell"><span className="flex items-center gap-1"><Wifi size={14} className="text-slate-500 dark:text-slate-400" />{c.conexoes ?? 0}</span></td>
-                    <td className="table-cell">{c.caixas ?? 0}</td>
-                    <td className={`table-cell font-medium ${cert.cor}`}>{cert.label}</td>
-                    <td className="table-cell">
-                      {diasBkp > 1
-                        ? <span className="flex items-center gap-1 text-red-400"><XCircle size={15} /> Backup atrasado</span>
-                        : <span className="flex items-center gap-1 text-emerald-400"><CheckCircle size={15} /> OK</span>}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+          <Select
+            label="Considerar vendendo nos últimos"
+            value={String(diasVenda)}
+            onChange={(e) => setDiasVenda(Number(e.target.value))}
+            options={JANELAS_VENDA.map((d) => ({ value: String(d), label: `${d} dias` }))}
+          />
+          <Select
+            label="Atrasado a partir de"
+            value={String(diasBackup)}
+            onChange={(e) => setDiasBackup(Number(e.target.value))}
+            options={TOLERANCIAS.map((d) => ({ value: String(d), label: d === 1 ? '1 dia' : `${d} dias` }))}
+          />
         </div>
-      )}
+        <p className="text-[11px] text-slate-500 mt-2">
+          Cada linha é uma instalação (cliente + pasta no FTP). Só entram instalações que venderam no período —
+          é isso que separa a instalação viva da pasta abandonada.
+          {resumo && resumo.ignorados > 0 && (
+            <> {resumo.ignorados} instalação(ões) fora da conta por estarem marcadas como “não verificar backup”.</>
+          )}
+        </p>
+      </Card>
 
-      {/* Aba Sem Atualização */}
-      {aba === 'atualizacao' && (
-        <div className="card overflow-x-auto p-0">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-700">
-                {['Cliente', 'Versão Instalada', 'Últ. FTP', 'Dias sem sync', 'Ação'].map(h => (
-                  <th key={h} className="table-header text-left">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {semAtualizacao.map(c => (
-                <tr key={c.id} className="table-row">
-                  <td className="table-cell font-medium text-slate-100">{c.nome}</td>
-                  <td className="table-cell"><span className="badge bg-red-500/20 text-red-300">{c.versaoSistema}</span></td>
-                  <td className="table-cell text-slate-500 dark:text-slate-400">{c.ultimoFTP}</td>
-                  <td className="table-cell"><span className="text-red-400 font-bold">{c.ultimoFTP ? diasDesde(c.ultimoFTP) : '?'}d</span></td>
-                  <td className="table-cell"><button className="text-blue-400 hover:text-blue-300 text-xs underline">Contatar</button></td>
+      {/* Lista */}
+      <Card padding="none">
+        {loading ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-16">
+            <Loader2 className="w-7 h-7 text-blue-500 animate-spin" />
+            <p className="text-sm text-slate-500">Carregando...</p>
+          </div>
+        ) : itens.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-16 text-center px-6">
+            <CheckCircle className="w-8 h-8 text-emerald-500" />
+            <p className="text-sm font-medium text-slate-700 dark:text-slate-200">Nada para acompanhar aqui</p>
+            <p className="text-xs text-slate-500">
+              Nenhuma instalação se encaixa nesse filtro com os parâmetros atuais.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr>
+                  {['Cliente', 'Instalação (pasta no FTP)', 'Última venda', 'Último envio', 'Sem backup', 'Banco', 'Situação'].map((h) => (
+                    <th key={h} className="table-header whitespace-nowrap">{h}</th>
+                  ))}
                 </tr>
-              ))}
-              {semAtualizacao.length === 0 && (
-                <tr><td colSpan={5} className="table-cell text-center text-slate-500 py-8">Todos os clientes estão atualizados.</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
+              </thead>
+              <tbody>
+                {itens.map((item, i) => {
+                  const badge = SITUACAO_BADGE[item.situacao] ?? SITUACAO_BADGE.ok
+                  const erro = resumirErro(item.erroBackup)
+                  return (
+                    <tr
+                      key={`${item.clienteId}-${item.codEmp ?? 0}-${i}`}
+                      className="border-t border-slate-100 dark:border-slate-700/60 hover:bg-slate-50 dark:hover:bg-slate-700/30"
+                    >
+                      <td className="table-cell">
+                        <button
+                          onClick={() => abrirCliente(item)}
+                          className="font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 text-left"
+                        >
+                          {item.cliente}
+                        </button>
+                        <p className="text-[11px] text-slate-500">
+                          #{item.clienteId}
+                          {item.cidade ? ` · ${item.cidade}` : ''}{item.uf ? `/${item.uf}` : ''}
+                          {item.telefone ? ` · ${item.telefone}` : ''}
+                        </p>
+                      </td>
+                      <td className="table-cell max-w-[20rem]">
+                        <p className="truncate text-slate-600 dark:text-slate-300" title={item.pasta ?? ''}>
+                          {item.pasta || '—'}
+                        </p>
+                        {erro && (
+                          <p className="text-[11px] text-rose-600 dark:text-rose-400 truncate" title={erro}>
+                            {erro}
+                          </p>
+                        )}
+                      </td>
+                      <td className="table-cell whitespace-nowrap text-slate-600 dark:text-slate-300">
+                        {exibirData(item.ultimaVenda)}
+                      </td>
+                      <td className="table-cell whitespace-nowrap text-slate-600 dark:text-slate-300">
+                        {exibirData(item.ultimoFtp)}
+                      </td>
+                      <td className="table-cell whitespace-nowrap">
+                        {item.diasSemBackup == null ? (
+                          <span className="font-semibold text-rose-600 dark:text-rose-400">nunca</span>
+                        ) : (
+                          <span className={clsx(
+                            'font-semibold',
+                            item.diasSemBackup > 7 ? 'text-rose-600 dark:text-rose-400'
+                              : item.diasSemBackup >= diasBackup ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400',
+                          )}>
+                            {item.diasSemBackup}d
+                          </span>
+                        )}
+                      </td>
+                      <td className="table-cell whitespace-nowrap text-slate-500">
+                        <span className="inline-flex items-center gap-1">
+                          <Database className="w-3.5 h-3.5" /> {exibirTamanho(item.tamanhoBancoMb)}
+                        </span>
+                      </td>
+                      <td className="table-cell whitespace-nowrap">
+                        <span className={clsx('px-2 py-0.5 rounded-full text-[11px] font-medium', badge.classe)}>
+                          {badge.label}
+                        </span>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            {dados && itens.length >= dados.parametros.limite && (
+              <p className="px-4 py-3 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-700/60">
+                Mostrando as {dados.parametros.limite} primeiras. Use a busca para estreitar a lista.
+              </p>
+            )}
+          </div>
+        )}
+      </Card>
     </div>
   )
 }

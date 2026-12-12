@@ -23,6 +23,7 @@ import { tarefasRoutes } from './routes/tarefas'
 import { videosRoutes } from './routes/videos'
 import { metasRoutes } from './routes/metas'
 import { monitorRoutes } from './routes/monitor'
+import { monitorBackupRoutes } from './routes/monitorBackup'
 import { campanhasRoutes } from './routes/campanhas'
 import { contadoresRoutes } from './routes/contadores'
 import { certificadosRoutes } from './routes/certificados'
@@ -234,6 +235,7 @@ app.register(async (api) => {
   api.register(videosRoutes,       { prefix: '/videos' })
   api.register(metasRoutes,        { prefix: '/metas' })
   api.register(monitorRoutes,      { prefix: '/monitor' })
+  api.register(monitorBackupRoutes,{ prefix: '/monitor-backup' })
   api.register(campanhasRoutes,    { prefix: '/campanhas' })
   api.register(contadoresRoutes,   { prefix: '/contadores' })
   api.register(certificadosRoutes, { prefix: '/certificados' })

@@ -2335,3 +2335,44 @@ export interface ExcecaoDisponibilidade {
   intervaloFim: string | null
   motivo: string | null
 }
+
+/**
+ * Monitor de backup: uma linha por INSTALAÇÃO (cliente + pasta no FTP da Command),
+ * não por cliente — um mesmo cliente pode ter matriz, filiais e pastas antigas.
+ */
+export type SituacaoBackup = 'ok' | 'atrasado' | 'erro' | 'nunca'
+
+export interface MonitorBackupItem {
+  clienteId: number
+  cliente: string
+  cidade: string | null
+  uf: string | null
+  telefone: string | null
+  codEmp: number | null
+  pasta: string | null
+  ultimaVenda: string | null
+  ultimoFtp: string | null
+  ultimoBackup: string | null
+  ultimaSincronizacao: string | null
+  erroBackup: string | null
+  tamanhoBancoMb: number | null
+  versaoRetaguarda: string | null
+  caixas: number | null
+  diasSemBackup: number | null
+  situacao: SituacaoBackup
+}
+
+export interface MonitorBackup {
+  parametros: { diasVenda: number; diasBackup: number; situacao: string; limite: number }
+  resumo: {
+    instalacoes: number
+    clientes: number
+    nunca: number
+    atrasadas: number
+    comErro: number
+    comProblema: number
+    clientesComProblema: number
+    ignorados: number
+  }
+  itens: MonitorBackupItem[]
+}

@@ -21,6 +21,7 @@ import type {
   DashboardMensalidadesEstatisticas, DashboardMensalidadesFaixa, DashboardMensalidadesFiltros,
   DashboardMensalidadesOpcoesFiltros, DashboardMensalidadesRanking, DashboardMensalidadesResumo,
   DesempenhoEquipe, Operadora, ClienteMaquininha, MaquininhasRelatorio, TipoMaquininha, StatusMaquininha,
+  MonitorBackup,
   ClientesSemMaquininhaResposta, LembretesFixosResposta, TipoRecorrenciaLembrete, Solicitacao, Projeto, TipoProjeto, SistemaVersaoProjeto, SolicitacaoPendenteAtualizacao, DashboardDev
 } from '../types'
 
@@ -428,6 +429,17 @@ export const api = {
   updateMaquininha: (id: number, data: Partial<{ operadoraId: number; tipo: TipoMaquininha; quantidade: number; statusIntegracao: StatusMaquininha; observacao: string }>) =>
     fetchApi<{ ok: boolean }>(`/maquininhas/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteMaquininha: (id: number) => fetchApi<{ ok: boolean }>(`/maquininhas/${id}`, { method: 'DELETE' }),
+  // ─── Monitor de backup ─────────────────────────────────────
+  getMonitorBackup: (params?: { diasVenda?: number; diasBackup?: number; situacao?: string; search?: string }) => {
+    const qs = new URLSearchParams()
+    if (params?.diasVenda) qs.set('diasVenda', String(params.diasVenda))
+    if (params?.diasBackup) qs.set('diasBackup', String(params.diasBackup))
+    if (params?.situacao) qs.set('situacao', params.situacao)
+    if (params?.search) qs.set('search', params.search)
+    const s = qs.toString()
+    return fetchApi<MonitorBackup>(`/monitor-backup${s ? `?${s}` : ''}`)
+  },
+
   getMaquininhasRelatorio: (params?: { operadoraId?: number; tipo?: TipoMaquininha; statusIntegracao?: StatusMaquininha }) => {
     const qs = new URLSearchParams()
     if (params?.operadoraId) qs.set('operadoraId', String(params.operadoraId))

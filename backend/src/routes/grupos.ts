@@ -14,7 +14,7 @@ export const SYSTEM_RESOURCES = [
   // CLIENTES
   { id: 'clientes',                 label: 'Clientes',                        grupo: 'CLIENTES' },
   { id: 'clientes-valores',         label: 'Clientes — Plano/Mensalidade',     grupo: 'CLIENTES' },
-  { id: 'monitor-clientes',         label: 'Monitor de Clientes',             grupo: 'CLIENTES' },
+  { id: 'monitor-clientes',         label: 'Monitor de Backup',               grupo: 'CLIENTES' },
   { id: 'dashboard-mensalidades',   label: 'Dashboard de Mensalidades',        grupo: 'CLIENTES' },
   { id: 'implantacao',              label: 'Pipeline de Implantação',         grupo: 'CLIENTES' },
   { id: 'implantacao-acompanhamento', label: 'Acompanhamento Implantação',    grupo: 'CLIENTES' },
