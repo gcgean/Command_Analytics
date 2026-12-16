@@ -1059,6 +1059,19 @@ export const api = {
     if (filtros?.prioritario) qs.set('prioritario', 'true')
     return fetchApi<{ total: number; data: Solicitacao[] }>(`/solicitacoes/finalizadas?${qs.toString()}`)
   },
+  getSolicitacoesCanceladas: (
+    dataInicio: string,
+    dataFim: string,
+    filtros?: { tecnicoId?: number[]; desenvolvedorId?: number[]; projetoId?: number[]; busca?: string; prioritario?: boolean }
+  ) => {
+    const qs = new URLSearchParams({ dataInicio, dataFim })
+    if (filtros?.tecnicoId?.length) qs.set('tecnicoId', filtros.tecnicoId.join(','))
+    if (filtros?.desenvolvedorId?.length) qs.set('desenvolvedorId', filtros.desenvolvedorId.join(','))
+    if (filtros?.projetoId?.length) qs.set('projetoId', filtros.projetoId.join(','))
+    if (filtros?.busca) qs.set('busca', filtros.busca)
+    if (filtros?.prioritario) qs.set('prioritario', 'true')
+    return fetchApi<{ total: number; data: Solicitacao[] }>(`/solicitacoes/canceladas?${qs.toString()}`)
+  },
   getSolicitacoesArquivadas: (filtros?: { tecnicoId?: number[]; desenvolvedorId?: number[]; projetoId?: number[]; busca?: string; prioritario?: boolean }) => {
     const qs = new URLSearchParams()
     if (filtros?.tecnicoId?.length) qs.set('tecnicoId', filtros.tecnicoId.join(','))

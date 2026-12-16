@@ -95,6 +95,18 @@ function paraCard(a: any) {
   }
 }
 
+/** paraCard + nome de quem cancelou — não há relação Prisma pra cod_usu_cancelamento. */
+async function paraCardsComCancelamento(itens: Array<{ usuarioCancelamentoId: number | null }>) {
+  const ids = [...new Set(itens.map((a) => a.usuarioCancelamentoId).filter((x): x is number => !!x))]
+  const usuarios = ids.length
+    ? await prisma.usuario.findMany({ where: { id: { in: ids } }, select: { id: true, nomeUsu: true, nomeCompleto: true } })
+    : []
+  return itens.map((a) => ({
+    ...paraCard(a),
+    canceladoPorNome: a.usuarioCancelamentoId ? nome(usuarios.find((u) => u.id === a.usuarioCancelamentoId)) : null,
+  }))
+}
+
 /**
  * Preenche quantos anexos cada card tem. A tabela agendamento_anexo é SQL puro (não é modelo
  * Prisma), então não dá pra pedir _count no include — uma query agrupada só pelos ids da página
@@ -241,15 +253,7 @@ export async function solicitacoesRoutes(app: FastifyInstance) {
       orderBy: { id: 'asc' },
     })
 
-    // Quem cancelou: não há relação Prisma pra cod_usu_cancelamento, então busca à parte.
-    const idsCancelou = [...new Set(itens.map((a) => a.usuarioCancelamentoId).filter((x): x is number => !!x))]
-    const quemCancelou = idsCancelou.length
-      ? await prisma.usuario.findMany({ where: { id: { in: idsCancelou } }, select: { id: true, nomeUsu: true, nomeCompleto: true } })
-      : []
-    const cards = itens.map((a) => ({
-      ...paraCard(a),
-      canceladoPorNome: a.usuarioCancelamentoId ? nome(quemCancelou.find((u) => u.id === a.usuarioCancelamentoId)) : null,
-    }))
+    const cards = await paraCardsComCancelamento(itens)
     return { total: cards.length, data: await comAnexos(cards) }
   })
 
@@ -281,6 +285,44 @@ export async function solicitacoesRoutes(app: FastifyInstance) {
         arquivadoPor: info.get(Number(c.id))?.usuarioNome ?? null,
       })),
     }
+  })
+
+  // GET /solicitacoes/canceladas — aba "Canceladas": o que foi recusado/cancelado (por período)
+  app.get('/canceladas', { preHandler: authMiddleware, schema: { tags: ['Solicitações'] } }, async (request) => {
+    const { dataInicio, dataFim, tecnicoId, desenvolvedorId, projetoId, busca, prioritario } =
+      request.query as Record<string, string>
+    const paraLista = (v?: string) => v?.split(',').map(Number).filter((n) => !Number.isNaN(n)) ?? []
+    const tecnicoLista = paraLista(tecnicoId)
+    const desenvolvedorLista = paraLista(desenvolvedorId)
+    const projetoLista = paraLista(projetoId)
+
+    const filtros: Record<string, any>[] = [{ status: STATUS.CANCELADO }]
+    if (tecnicoLista.length) filtros.push({ tecnicoId: { in: tecnicoLista } })
+    if (desenvolvedorLista.length) filtros.push({ desenvolvedorId: { in: desenvolvedorLista } })
+    if (projetoLista.length) filtros.push({ projetoId: { in: projetoLista } })
+    if (busca) filtros.push({ cliente: { nome: { contains: busca } } })
+    if (prioritario === 'true') filtros.push({ OR: [{ prioritario: 'S' }, { bugSistema: 'S' }] })
+    if (dataInicio || dataFim) {
+      const faixa: Record<string, Date> = {}
+      if (dataInicio) faixa.gte = new Date(`${dataInicio}T00:00:00`)
+      if (dataFim) {
+        const fim = new Date(`${dataFim}T00:00:00`)
+        fim.setDate(fim.getDate() + 1)
+        faixa.lt = fim
+      }
+      // Cancelamento antigo do Delphi nem sempre gravou data_hora_cancelamento (~1/3 dos casos);
+      // nesses vale a última alteração, que é quando o status virou Cancelado.
+      filtros.push({ OR: [{ dataCancelamento: faixa }, { dataCancelamento: null, dataUltAlteracao: faixa }] })
+    }
+
+    const itens = await prisma.atendimento.findMany({
+      where: { AND: filtros },
+      include: INCLUDE_CARD,
+      orderBy: { id: 'desc' },
+      take: 500,
+    })
+    const cards = await paraCardsComCancelamento(itens)
+    return { total: cards.length, data: await comAnexos(cards) }
   })
 
   // GET /solicitacoes/finalizadas — aba Solicitações finalizadas (por período)

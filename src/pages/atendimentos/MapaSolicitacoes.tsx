@@ -16,7 +16,7 @@ import { PainelPendentesTecnico } from './PainelPendentesTecnico'
 import { AuditoriaTimeline } from '../../components/ui/AuditoriaTimeline'
 import type { ClienteAnexo, Projeto, Solicitacao, SolicitacaoPendenteAtualizacao, Usuario } from '../../types'
 
-type Aba = 'suporte' | 'finalizadas' | 'pendentes' | 'desempenho' | 'arquivadas' | 'por-tecnico'
+type Aba = 'suporte' | 'finalizadas' | 'pendentes' | 'desempenho' | 'arquivadas' | 'canceladas' | 'por-tecnico'
 
 // Mesmos códigos do Delphi (UMapaAtendimentos.pas). Não existe status 15.
 const S = {
@@ -446,6 +446,8 @@ export function MapaSolicitacoes() {
     const req =
       aba === 'arquivadas'
       ? api.getSolicitacoesArquivadas(filtrosComuns)
+      : aba === 'canceladas'
+      ? api.getSolicitacoesCanceladas(dataInicio, dataFim, filtrosComuns)
       : aba === 'suporte'
         ? api.getSolicitacoesSuporte({
             ...(busca.trim() ? { busca: busca.trim() } : {}),
@@ -692,7 +694,7 @@ export function MapaSolicitacoes() {
     ]
     if (!podeAgir) return base
     // Concluído/cancelado achado pelo nº do protocolo: só consulta, nada de mudar etapa daqui.
-    if (aba === 'suporte' && STATUS_ENCERRADOS.includes(Number(item.status))) return base
+    if ((aba === 'suporte' || aba === 'canceladas') && STATUS_ENCERRADOS.includes(Number(item.status))) return base
 
     // Na aba Arquivadas a única ação de fluxo é voltar o card pro backlog — o resto do menu
     // (mudar etapa, finalizar) só confundiria quem está revisando o que foi engavetado.
@@ -844,7 +846,7 @@ export function MapaSolicitacoes() {
       {/* Resumo por etapa — sempre todas, na mesma ordem, mesmo com contagem zero. Clicar filtra.
           Escondido em "Clientes a atualizar": lá a lista não é por etapa. */}
       <div
-        hidden={aba === 'pendentes' || aba === 'desempenho' || aba === 'por-tecnico' || aba === 'finalizadas' || aba === 'arquivadas'}
+        hidden={aba === 'pendentes' || aba === 'desempenho' || aba === 'por-tecnico' || aba === 'finalizadas' || aba === 'arquivadas' || aba === 'canceladas'}
         className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-12 gap-2"
       >
         <button
@@ -903,6 +905,7 @@ export function MapaSolicitacoes() {
           ['finalizadas', 'Solicitações finalizadas'],
           ['pendentes', 'Clientes a atualizar'],
           ['arquivadas', 'Arquivadas'],
+          ['canceladas', 'Canceladas'],
           ['desempenho', 'Desempenho do Dev'],
           ['por-tecnico', 'Pendentes por técnico'],
         ] as Array<[Aba, string]>).map(([id, label]) => (
@@ -931,7 +934,7 @@ export function MapaSolicitacoes() {
             icon={<Search className="w-4 h-4" />}
           />
         </div>
-        {aba === 'finalizadas' && (
+        {(aba === 'finalizadas' || aba === 'canceladas') && (
           <>
             <div>
               <label className="block text-xs text-slate-500 mb-1">De</label>
@@ -1253,6 +1256,18 @@ export function MapaSolicitacoes() {
                         ].filter(Boolean).join(' · ')}
                       >
                         {item.motivoArquivamento || (item.arquivadoEm ? `Arquivada em ${new Date(item.arquivadoEm).toLocaleDateString('pt-BR')}` : '')}
+                      </p>
+                    )}
+                    {aba === 'canceladas' && (item.motivoCancelamento || item.canceladoPorNome) && (
+                      <p
+                        className="text-center text-[9px] text-[#7A1F1F] dark:text-[#e08a8a] px-1 truncate"
+                        title={[
+                          item.motivoCancelamento,
+                          item.canceladoPorNome ? `por ${item.canceladoPorNome}` : '',
+                          item.dataCancelamento ? formatarDataHora(item.dataCancelamento) : '',
+                        ].filter(Boolean).join(' · ')}
+                      >
+                        {item.motivoCancelamento || `Cancelada por ${item.canceladoPorNome}`}
                       </p>
                     )}
                   </div>
