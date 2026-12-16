@@ -22,6 +22,59 @@ const num = (v: any) => (v == null ? 0 : Number(v))
 const hoje = () => new Date().toISOString().slice(0, 10)
 const primeiroDoMes = () => `${new Date().toISOString().slice(0, 7)}-01`
 
+const soDigitos = (v: any) => String(v ?? '').replace(/\D/g, '')
+const textoMax = (v: any, max: number): string | null => {
+  const t = String(v ?? '').trim()
+  return t ? t.slice(0, max) : null
+}
+
+function cpfValido(d: string): boolean {
+  if (d.length !== 11 || /^(\d)\1+$/.test(d)) return false
+  for (const n of [9, 10]) {
+    let soma = 0
+    for (let i = 0; i < n; i++) soma += Number(d[i]) * (n + 1 - i)
+    const dv = ((soma * 10) % 11) % 10
+    if (dv !== Number(d[n])) return false
+  }
+  return true
+}
+
+function cnpjValido(d: string): boolean {
+  if (d.length !== 14 || /^(\d)\1+$/.test(d)) return false
+  for (const n of [12, 13]) {
+    const pesos = n === 12 ? [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2] : [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
+    const soma = pesos.reduce((s, p, i) => s + Number(d[i]) * p, 0)
+    const resto = soma % 11
+    if ((resto < 2 ? 0 : 11 - resto) !== Number(d[n])) return false
+  }
+  return true
+}
+
+/** O documento como o cadastro legado guarda: com pontuação (máscara do Delphi). */
+function formatarDocumento(d: string): string {
+  if (d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5')
+  if (d.length === 11) return d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4')
+  return d
+}
+
+/**
+ * Guarda no cliente o contador que indicou o certificado, como o Delphi faz ao confirmar
+ * (cliente.contador_certificado). Assim o próximo lançamento já vem com ele preenchido.
+ */
+async function vincularContadorAoCliente(clienteId: number, contadorId: number, usuarioId: number | null) {
+  if (!(clienteId > 0) || !(contadorId > 0)) return
+  const [c] = await prisma.$queryRawUnsafe<any[]>(
+    `SELECT contador_certificado FROM cliente WHERE cod_cli = ?`, clienteId)
+  if (!c || Number(c.contador_certificado ?? 0) === contadorId) return
+  await prisma.$executeRawUnsafe(
+    `UPDATE cliente SET contador_certificado = ? WHERE cod_cli = ?`, contadorId, clienteId)
+  registrarAuditoria({
+    tabela: 'cliente', registroId: clienteId, acao: 'ALTERACAO', usuarioId,
+    dadosAntes: { contadorCertificado: c.contador_certificado == null ? null : Number(c.contador_certificado) },
+    dadosDepois: { contadorCertificado: contadorId },
+  })
+}
+
 function periodo(q: Record<string, string>) {
   return {
     inicio: ehData(q.inicio) ? q.inicio : primeiroDoMes(),
@@ -191,6 +244,65 @@ export async function comissoesCertificadoRoutes(app: FastifyInstance) {
     }))
   })
 
+  /** O contador já vinculado ao cliente, para pré-preencher o lançamento (como o Delphi). */
+  app.get('/clientes/:id/contador', { preHandler: authMiddleware, schema: { tags: ['Certificados'] } }, async (request) => {
+    const id = Number((request.params as { id: string }).id)
+    const [c] = await prisma.$queryRawUnsafe<any[]>(
+      `SELECT contador_certificado FROM cliente WHERE cod_cli = ?`, id).catch(() => [])
+    const contadorId = Number(c?.contador_certificado ?? 0)
+    return { contadorId: contadorId > 0 ? contadorId : null }
+  })
+
+  /**
+   * Cliente sem cadastro — o UCadCliSemCadastro do Delphi: cadastro mínimo para lançar o
+   * certificado de quem ainda não é cliente. Entra ativo e bloqueado, como lá.
+   *
+   * O código sai de um INSERT ... SELECT MAX+1 numa instrução só, na faixa própria (abaixo de
+   * 10.000.000 — acima disso são os clientes vindos do PayCore).
+   */
+  app.post('/clientes-sem-cadastro', { preHandler: authMiddleware, schema: { tags: ['Certificados'] } }, async (request, reply) => {
+    const b = request.body as Record<string, any>
+    const usuarioId = Number((request.user as any)?.id || 0) || null
+    const fj = b.fj === 'F' ? 'F' : 'J'
+    const doc = soDigitos(b.documento)
+    const nome = textoMax(b.nome, 60)
+
+    if (fj === 'F' && !cpfValido(doc)) return reply.status(400).send({ error: 'CPF inválido.' })
+    if (fj === 'J' && !cnpjValido(doc)) return reply.status(400).send({ error: 'CNPJ inválido.' })
+    if (!nome) return reply.status(400).send({ error: 'Informe o nome do cliente.' })
+
+    const [existente] = await prisma.$queryRawUnsafe<any[]>(
+      `SELECT cod_cli FROM cliente
+        WHERE REPLACE(REPLACE(REPLACE(REPLACE(CNPJ_CLI,'.',''),'/',''),'-',''),' ','') = ?
+        LIMIT 1`, doc)
+    if (existente) {
+      return reply.status(409).send({ error: `Cliente já cadastrado (código ${existente.cod_cli}).` })
+    }
+
+    const documento = formatarDocumento(doc)
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO cliente
+         (cod_cli, FJ_CLI, NOME_CLI, CNPJ_CLI, ATIVO, BLOQUEADO_CLI, CELULAR_CLI,
+          DATACADASTRO_CLI, DATA_DESATIVACAO, COD_CON, EMAIL_CLI, OBS_CLI, cod_usu_local_Cad)
+       SELECT COALESCE(MAX(c.cod_cli), 0) + 1, ?, ?, ?, 'S', 'S', ?, CURDATE(), '1900-01-01', 1, ?, ?, ?
+         FROM cliente c WHERE c.cod_cli < 10000000`,
+      fj, nome, documento,
+      textoMax(b.celular, 13),
+      textoMax(b.email, 100),
+      textoMax(b.observacao, 20000),
+      usuarioId)
+
+    const [novo] = await prisma.$queryRawUnsafe<any[]>(
+      `SELECT cod_cli, NOME_CLI, NOME_FANTASIA, CNPJ_CLI FROM cliente WHERE CNPJ_CLI = ? ORDER BY cod_cli DESC LIMIT 1`,
+      documento)
+    const id = Number(novo?.cod_cli ?? 0)
+    registrarAuditoria({
+      tabela: 'cliente', registroId: id, acao: 'CRIACAO', usuarioId,
+      dadosAntes: null, dadosDepois: { origem: 'cliente sem cadastro (certificado)', fj, nome, documento },
+    })
+    return reply.status(201).send({ id, nome, nomeRazao: nome, cnpj: documento })
+  })
+
   /** Lançar indicação. */
   app.post('/indicacoes', { preHandler: authMiddleware, schema: { tags: ['Certificados'] } }, async (request, reply) => {
     const b = request.body as Record<string, any>
@@ -231,6 +343,7 @@ export async function comissoesCertificadoRoutes(app: FastifyInstance) {
 
     const [novo] = await prisma.$queryRawUnsafe<any[]>(`SELECT LAST_INSERT_ID() AS id`)
     const id = Number(novo?.id ?? 0)
+    await vincularContadorAoCliente(clienteId, Number(b.contadorId ?? 0) || 0, usuarioId)
     registrarAuditoria({
       tabela: 'indicacao_contador', registroId: id, acao: 'CRIACAO', usuarioId,
       dadosAntes: null, dadosDepois: { clienteId, valor, comissao, contadorId: b.contadorId ?? null },
@@ -275,6 +388,10 @@ export async function comissoesCertificadoRoutes(app: FastifyInstance) {
       dadosAntes: { valor: num(atual.valor), comissao: num(atual.comissao_valor) },
       dadosDepois: { valor, comissao },
     })
+    if (b.contadorId !== undefined) {
+      await vincularContadorAoCliente(Number(atual.id_cliente), Number(b.contadorId) || 0,
+        Number((request.user as any)?.id || 0) || null)
+    }
     return { ok: true, comissao }
   })
 

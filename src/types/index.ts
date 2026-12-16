@@ -1076,6 +1076,10 @@ export interface MetaCadastroItem {
 
 export interface CertificadoDigitalItem {
   id: number
+  /** sincronizado = veio do sistema do cliente; lancamento = lançado na tela de comissões */
+  origem?: 'sincronizado' | 'lancamento'
+  /** Lançamento sem validade gravada: estimada em data da indicação + 365 dias. */
+  validadeEstimada?: boolean
   razaoEmpresa: string
   nomeFantasia: string
   cidade: string

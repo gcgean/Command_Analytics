@@ -119,7 +119,7 @@ export function CertificadosDigitais() {
       <div className="flex flex-col gap-2">
         <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
           <FileBadge2 className="w-5 h-5 text-blue-500" />
-          Controle de Certificados Digitais
+          Vencimento dos Certificados
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
           Acompanhe certificados por período e visualize a concentração dos vencimentos dos próximos meses.
@@ -244,14 +244,28 @@ export function CertificadosDigitais() {
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
                       {certificados.map((item) => (
-                        <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50 align-top">
+                        <tr key={`${item.origem ?? 'sincronizado'}-${item.id}`} className="hover:bg-slate-50 dark:hover:bg-slate-900/50 align-top">
                           <td className="px-3 py-3">
-                            <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 text-blue-700 px-2.5 py-1 text-xs font-medium">
-                              <Eye className="w-3.5 h-3.5" />
-                              {item.tipo || '—'}
-                            </span>
+                            {item.origem === 'lancamento' ? (
+                              <span title="Lançado na tela de Comissões de Certificado — o sistema do cliente não sincronizou este certificado"
+                                className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-700 px-2.5 py-1 text-xs font-medium whitespace-nowrap">
+                                <FileBadge2 className="w-3.5 h-3.5" />
+                                Lançado
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 text-blue-700 px-2.5 py-1 text-xs font-medium">
+                                <Eye className="w-3.5 h-3.5" />
+                                {item.tipo || '—'}
+                              </span>
+                            )}
                           </td>
-                          <td className="px-3 py-3 font-medium text-slate-900 dark:text-slate-100">{formatDateBr(item.validade)}</td>
+                          <td className="px-3 py-3 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            {formatDateBr(item.validade)}
+                            {item.validadeEstimada && (
+                              <span title="O lançamento não gravou a validade: estimada em data da indicação + 1 ano (A1)"
+                                className="block text-[11px] font-normal text-amber-600">estimada</span>
+                            )}
+                          </td>
                           <td className="px-3 py-3">
                             <span className={clsx('inline-flex rounded-full px-2.5 py-1 text-xs font-semibold', getSituacaoClassName(item))}>
                               {item.situacao}

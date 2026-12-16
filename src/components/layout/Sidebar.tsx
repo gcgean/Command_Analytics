@@ -120,7 +120,7 @@ const navGroups: { group: string; items: NavItem[] }[] = [
   {
     group: 'CERTIFICADOS DIGITAIS',
     items: [
-      { label: 'Controle de Certificados Digitais', icon: <KeyRound className="w-4 h-4" />, to: '/certificados-digitais', recurso: 'certificados-digitais' },
+      { label: 'Vencimento dos Certificados', icon: <KeyRound className="w-4 h-4" />, to: '/certificados-digitais', recurso: 'certificados-digitais' },
       { label: 'Comissões de Certificado', icon: <Wallet className="w-4 h-4" />, to: '/comissoes-certificado', recurso: 'comissoes-certificado' },
     ]
   },

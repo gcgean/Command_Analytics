@@ -54,7 +54,7 @@ export const SYSTEM_RESOURCES = [
   { id: 'comunicados',              label: 'Comunicados',                     grupo: 'OPERACIONAL' },
   { id: 'triagem',                  label: 'Triagem Guiada',                  grupo: 'OPERACIONAL' },
   { id: 'smartpos',                 label: 'SmartPOS Compatíveis',            grupo: 'OPERACIONAL' },
-  { id: 'certificados-digitais',    label: 'Controle de Certificados Digitais', grupo: 'CERTIFICADOS DIGITAIS' },
+  { id: 'certificados-digitais',    label: 'Vencimento dos Certificados', grupo: 'CERTIFICADOS DIGITAIS' },
   { id: 'comissoes-certificado',    label: 'Comissões de Certificado',        grupo: 'CERTIFICADOS DIGITAIS' },
   // RH
   { id: 'banco-horas',              label: 'Banco de Horas',                  grupo: 'RH' },

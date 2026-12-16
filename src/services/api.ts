@@ -811,6 +811,14 @@ export const api = {
   getContadoresSelecao: (busca?: string) =>
     fetchApi<Array<{ id: number; nome: string; responsavel: string | null; cidade: string | null; chavePix: string | null }>>(
       `/certificados/comissoes/contadores${busca ? `?busca=${encodeURIComponent(busca)}` : ''}`),
+  getContadorDoClienteCertificado: (clienteId: number) =>
+    fetchApi<{ contadorId: number | null }>(`/certificados/comissoes/clientes/${clienteId}/contador`),
+  criarClienteSemCadastroCertificado: (dados: {
+    fj: 'F' | 'J'; documento: string; nome: string; celular?: string; email?: string; observacao?: string
+  }) =>
+    fetchApi<{ id: number; nome: string; nomeRazao: string; cnpj: string }>('/certificados/comissoes/clientes-sem-cadastro', {
+      method: 'POST', body: JSON.stringify(dados),
+    }),
   criarIndicacaoCertificado: (dados: {
     clienteId: number; dataIndicacao: string; valor: number; percentual?: number; comissao?: number
     contadorId?: number; certificadoraId?: number; tipo?: number; tipoCliente?: string

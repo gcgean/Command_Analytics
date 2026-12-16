@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import clsx from 'clsx'
 import {
-  Building2, Copy, ListOrdered, Loader2, Pencil, Plus, Search, Trash2, Users, Wallet,
+  Building2, Copy, ListOrdered, Loader2, Pencil, Plus, Search, Trash2, UserPlus, Users, Wallet,
 } from 'lucide-react'
 import { api } from '../../services/api'
 import { Button } from '../../components/ui/Button'
 import { Modal } from '../../components/ui/Modal'
 import { ClienteSearch } from '../../components/ui/ClienteSearch'
+import { SearchableSelect } from '../../components/ui/SearchableSelect'
 import { useToast } from '../../components/ui/Toast'
 import type {
   AgenteCertificado, ContadorComissaoCertificado, IndicacaoCertificado,
@@ -21,6 +22,31 @@ const dataBR = (v?: string | null) => {
 }
 const primeiroDoMes = () => `${new Date().toISOString().slice(0, 7)}-01`
 const hoje = () => new Date().toISOString().slice(0, 10)
+
+/** Validade pelo tipo, como no Delphi: A1 = data + 365 dias, A3 = data + 1095 dias. */
+type TipoCertificado = 'A1' | 'A3' | ''
+const DIAS_VALIDADE: Record<'A1' | 'A3', number> = { A1: 365, A3: 1095 }
+function calcularValidade(data: string, tipo: TipoCertificado): string {
+  if (!tipo || !/^\d{4}-\d{2}-\d{2}$/.test(data)) return ''
+  const d = new Date(`${data}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + DIAS_VALIDADE[tipo])
+  return d.toISOString().slice(0, 10)
+}
+/** No lançamento antigo o tipo não é gravado: deduz pela distância entre as datas. */
+function deduzirTipo(data: string, validade: string): TipoCertificado {
+  for (const t of ['A1', 'A3'] as const) if (validade && calcularValidade(data, t) === validade) return t
+  return ''
+}
+const CHAVE_ULTIMA_CERTIFICADORA = 'comissoesCertificado.ultimaCertificadora'
+
+type ClienteNovo = { fj: 'F' | 'J'; documento: string; nome: string; celular: string; email: string; observacao: string }
+const mascaraDocumento = (v: string, fj: 'F' | 'J') => {
+  const d = v.replace(/\D/g, '').slice(0, fj === 'F' ? 11 : 14)
+  return fj === 'F'
+    ? d.replace(/^(\d{3})(\d)/, '$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3').replace(/\.(\d{3})(\d)/, '.$1-$2')
+    : d.replace(/^(\d{2})(\d)/, '$1.$2').replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3')
+      .replace(/\.(\d{3})(\d)/, '.$1/$2').replace(/(\d{4})(\d)/, '$1-$2')
+}
 
 /** O que a listagem de contadores mostra — as mesmas colunas do cadastro antigo. */
 type ContadorCadastro = {
@@ -49,6 +75,9 @@ type Rascunho = {
   contadorId: string
   certificadoraId: string
   validadeCertificado: string
+  tipoCertificado: TipoCertificado
+  /** Cliente criado agora pelo "Cliente sem cadastro": não está na lista em cache da busca. */
+  clienteCriado?: boolean
 }
 
 /**
@@ -78,6 +107,7 @@ export function ComissoesCertificado() {
   const [formContador, setFormContador] = useState<Partial<ContadorCadastro> | null>(null)
   const [form, setForm] = useState<Rascunho | null>(null)
   const [salvando, setSalvando] = useState(false)
+  const [clienteNovo, setClienteNovo] = useState<ClienteNovo | null>(null)
 
   const consultar = useCallback(async () => {
     setCarregando(true)
@@ -125,11 +155,54 @@ export function ComissoesCertificado() {
   }, [])
 
   function novo() {
+    // Volta a última certificadora usada neste navegador; se ela sumiu da lista, a primeira.
+    const ultima = localStorage.getItem(CHAVE_ULTIMA_CERTIFICADORA) ?? ''
+    const certificadoraId = certificadoras.some((c) => String(c.id) === ultima)
+      ? ultima
+      : (certificadoras[0] ? String(certificadoras[0].id) : '')
+    const dataIndicacao = hoje()
     setForm({
-      clienteId: '', clienteNome: '', dataIndicacao: hoje(), valor: '', percentual: '',
-      contadorId: '', certificadoraId: certificadoras[0] ? String(certificadoras[0].id) : '',
-      validadeCertificado: '',
+      clienteId: '', clienteNome: '', dataIndicacao, valor: '', percentual: '',
+      contadorId: '', certificadoraId,
+      tipoCertificado: 'A1', validadeCertificado: calcularValidade(dataIndicacao, 'A1'),
     })
+  }
+
+  /** Ao escolher o cliente, traz o contador já vinculado a ele (como o Delphi). */
+  async function escolherCliente(id: string, nome: string, criado = false) {
+    if (!form) return
+    setForm((f) => f && { ...f, clienteId: id, clienteNome: nome, clienteCriado: criado })
+    if (!id) return
+    try {
+      const r = await api.getContadorDoClienteCertificado(Number(id))
+      if (r.contadorId) setForm((f) => f && f.clienteId === id ? { ...f, contadorId: String(r.contadorId) } : f)
+    } catch { /* sem contador vinculado: segue em branco */ }
+  }
+
+  async function salvarClienteNovo() {
+    if (!clienteNovo) return
+    if (!clienteNovo.documento.replace(/\D/g, '')) {
+      toast.error(clienteNovo.fj === 'F' ? 'Informe o CPF do cliente.' : 'Informe o CNPJ do cliente.'); return
+    }
+    if (!clienteNovo.nome.trim()) { toast.error('Informe o nome do cliente.'); return }
+    setSalvando(true)
+    try {
+      const r = await api.criarClienteSemCadastroCertificado({
+        fj: clienteNovo.fj,
+        documento: clienteNovo.documento,
+        nome: clienteNovo.nome.trim(),
+        celular: clienteNovo.celular.trim() || undefined,
+        email: clienteNovo.email.trim() || undefined,
+        observacao: clienteNovo.observacao.trim() || undefined,
+      })
+      toast.success(`Cliente cadastrado (código ${r.id}).`)
+      setClienteNovo(null)
+      await escolherCliente(String(r.id), r.nome, true)
+    } catch (e: any) {
+      toast.error(e?.message || 'Não foi possível cadastrar o cliente.')
+    } finally {
+      setSalvando(false)
+    }
   }
 
   function editar(i: IndicacaoCertificado) {
@@ -143,6 +216,8 @@ export function ComissoesCertificado() {
       contadorId: i.contadorId ? String(i.contadorId) : '',
       certificadoraId: i.certificadoraId ? String(i.certificadoraId) : '',
       validadeCertificado: String(i.validadeCertificado ?? '').slice(0, 10),
+      tipoCertificado: deduzirTipo(String(i.dataIndicacao ?? '').slice(0, 10),
+        String(i.validadeCertificado ?? '').slice(0, 10)),
     })
   }
 
@@ -161,6 +236,7 @@ export function ComissoesCertificado() {
         certificadoraId: Number(form.certificadoraId) || 0,
         validadeCertificado: form.validadeCertificado || undefined,
       }
+      if (form.certificadoraId) localStorage.setItem(CHAVE_ULTIMA_CERTIFICADORA, form.certificadoraId)
       if (form.id) {
         await api.atualizarIndicacaoCertificado(form.id, dados)
         toast.success('Lançamento atualizado.')
@@ -605,20 +681,54 @@ export function ComissoesCertificado() {
 
       {/* Lançar / alterar indicação */}
       {form && (
-        <Modal isOpen onClose={() => !salvando && setForm(null)}
+        <Modal isOpen onClose={() => !salvando && !clienteNovo && setForm(null)}
           title={form.id ? `Alterar lançamento #${form.id}` : 'Lançar indicação de certificado'} size="md">
           <div className="space-y-4">
-            {form.id ? (
+            {form.id || form.clienteCriado ? (
               <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-3 flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-slate-400" />
-                <span className="text-sm font-medium text-slate-800 dark:text-slate-100">{form.clienteNome}</span>
+                <span className="text-sm font-medium text-slate-800 dark:text-slate-100 flex-1 truncate">
+                  {form.clienteNome}
+                  {form.clienteCriado && <span className="ml-2 text-[11px] font-normal text-emerald-600">cadastrado agora</span>}
+                </span>
+                {!form.id && (
+                  <button type="button" className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                    onClick={() => setForm({ ...form, clienteId: '', clienteNome: '', clienteCriado: false })}>
+                    Trocar
+                  </button>
+                )}
               </div>
             ) : (
-              <ClienteSearch label="Cliente do certificado" required value={form.clienteId}
-                onChange={(id, cliente) => setForm({
-                  ...form, clienteId: id, clienteNome: cliente?.nome || cliente?.nomeRazao || '',
-                })} />
+              <div className="flex items-end gap-2">
+                <div className="flex-1 min-w-0">
+                  <ClienteSearch label="Cliente do certificado" required value={form.clienteId}
+                    onChange={(id, cliente) => void escolherCliente(id, cliente?.nome || cliente?.nomeRazao || '')} />
+                </div>
+                <Button variant="secondary" title="Cadastrar cliente que ainda não está no sistema"
+                  onClick={() => setClienteNovo({ fj: 'J', documento: '', nome: '', celular: '', email: '', observacao: '' })}>
+                  <UserPlus className="w-4 h-4" /> Sem cadastro
+                </Button>
+              </div>
             )}
+
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Tipo do certificado</label>
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5">
+                {(['A1', 'A3'] as const).map((t) => (
+                  <button key={t} type="button"
+                    onClick={() => setForm({
+                      ...form, tipoCertificado: t,
+                      validadeCertificado: calcularValidade(form.dataIndicacao, t),
+                    })}
+                    className={clsx('px-4 py-1.5 text-sm rounded-md transition-colors',
+                      form.tipoCertificado === t
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700')}>
+                    {t} <span className="text-[11px] opacity-75">({t === 'A1' ? '1 ano' : '3 anos'})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -626,28 +736,42 @@ export function ComissoesCertificado() {
                   Data da indicação <span className="text-red-500">*</span>
                 </label>
                 <input type="date" className="input-field w-full" value={form.dataIndicacao}
-                  onChange={(e) => setForm({ ...form, dataIndicacao: e.target.value })} />
+                  onChange={(e) => setForm({
+                    ...form, dataIndicacao: e.target.value,
+                    // Com o tipo escolhido, a validade acompanha a data; sem tipo, fica como está.
+                    validadeCertificado: form.tipoCertificado
+                      ? calcularValidade(e.target.value, form.tipoCertificado)
+                      : form.validadeCertificado,
+                  })} />
               </div>
               <div>
                 <label className="block text-xs text-slate-500 mb-1">Validade do certificado</label>
                 <input type="date" className="input-field w-full" value={form.validadeCertificado}
-                  onChange={(e) => setForm({ ...form, validadeCertificado: e.target.value })} />
+                  onChange={(e) => setForm({
+                    ...form, validadeCertificado: e.target.value,
+                    tipoCertificado: deduzirTipo(form.dataIndicacao, e.target.value),
+                  })} />
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-slate-500 mb-1">Contabilidade que indicou</label>
-                <select className="input-field w-full" value={form.contadorId}
-                  onChange={(e) => setForm({ ...form, contadorId: e.target.value })}>
-                  <option value="">Sem indicação</option>
-                  {listaContadores.map((c) => <option key={c.id} value={String(c.id)}>{c.nome}</option>)}
-                </select>
+                <SearchableSelect value={form.contadorId}
+                  onChange={(v) => setForm({ ...form, contadorId: v })}
+                  placeholder="Sem indicação" searchPlaceholder="Buscar contabilidade..."
+                  options={[
+                    { value: '', label: 'Sem indicação' },
+                    ...listaContadores.map((c) => ({ value: String(c.id), label: c.nome })),
+                  ]} />
               </div>
               <div>
                 <label className="block text-xs text-slate-500 mb-1">Certificadora</label>
                 <select className="input-field w-full" value={form.certificadoraId}
-                  onChange={(e) => setForm({ ...form, certificadoraId: e.target.value })}>
+                  onChange={(e) => {
+                    if (e.target.value) localStorage.setItem(CHAVE_ULTIMA_CERTIFICADORA, e.target.value)
+                    setForm({ ...form, certificadoraId: e.target.value })
+                  }}>
                   <option value="">Não informada</option>
                   {certificadoras.map((c) => <option key={c.id} value={String(c.id)}>{c.nome}</option>)}
                 </select>
@@ -685,6 +809,69 @@ export function ComissoesCertificado() {
               <Button onClick={() => void salvar()} disabled={salvando}>
                 {salvando && <Loader2 className="w-4 h-4 animate-spin" />}
                 {form.id ? 'Salvar' : 'Lançar'}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Cliente sem cadastro — o UCadCliSemCadastro do Delphi */}
+      {clienteNovo && (
+        <Modal isOpen onClose={() => !salvando && setClienteNovo(null)} title="Cliente sem cadastro" size="md">
+          <div className="space-y-3">
+            <div className="grid grid-cols-[8rem_1fr] gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">Pessoa</label>
+                <select className="input-field w-full" value={clienteNovo.fj}
+                  onChange={(e) => {
+                    const fj = e.target.value as 'F' | 'J'
+                    setClienteNovo({ ...clienteNovo, fj, documento: mascaraDocumento(clienteNovo.documento, fj) })
+                  }}>
+                  <option value="F">Física</option>
+                  <option value="J">Jurídica</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">
+                  {clienteNovo.fj === 'F' ? 'CPF' : 'CNPJ'} <span className="text-red-500">*</span>
+                </label>
+                <input className="input-field w-full" inputMode="numeric" autoFocus
+                  placeholder={clienteNovo.fj === 'F' ? '000.000.000-00' : '00.000.000/0000-00'}
+                  value={clienteNovo.documento}
+                  onChange={(e) => setClienteNovo({ ...clienteNovo, documento: mascaraDocumento(e.target.value, clienteNovo.fj) })} />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">
+                {clienteNovo.fj === 'F' ? 'Nome' : 'Razão social'} <span className="text-red-500">*</span>
+              </label>
+              <input className="input-field w-full" maxLength={60} value={clienteNovo.nome}
+                onChange={(e) => setClienteNovo({ ...clienteNovo, nome: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">Celular</label>
+                <input className="input-field w-full" maxLength={13} value={clienteNovo.celular}
+                  onChange={(e) => setClienteNovo({ ...clienteNovo, celular: e.target.value })} />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">E-mail</label>
+                <input className="input-field w-full" type="email" maxLength={100} value={clienteNovo.email}
+                  onChange={(e) => setClienteNovo({ ...clienteNovo, email: e.target.value })} />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Observação</label>
+              <textarea className="input-field w-full min-h-[4rem]" value={clienteNovo.observacao}
+                onChange={(e) => setClienteNovo({ ...clienteNovo, observacao: e.target.value })} />
+            </div>
+            <p className="text-[11px] text-slate-400">
+              O cliente entra ativo e bloqueado, como no cadastro rápido do sistema antigo.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="secondary" onClick={() => setClienteNovo(null)} disabled={salvando}>Cancelar</Button>
+              <Button onClick={() => void salvarClienteNovo()} disabled={salvando}>
+                {salvando && <Loader2 className="w-4 h-4 animate-spin" />} Cadastrar
               </Button>
             </div>
           </div>
