@@ -29,6 +29,8 @@ const S = {
   CORRIGIDO_DEV: 16,
   TESTADO_COM_ERRO: 17,
   ARQUIVADO: 14,
+  CONCLUIDO: 7,
+  CANCELADO: 8,
 } as const
 
 // Ordem fixa do resumo de totalizadores — segue a sequência do fluxo (fila → desenvolvimento →
@@ -64,6 +66,7 @@ const CORES_ETAPA: Record<number, string> = {
   16: 'bg-[#5C7A36] text-white', // Corrigido pelo Dev — verde folha
   7: 'bg-[#00473E] text-white', // Concluído (aba Finalizadas) — verde floresta, igual Testado OK
   14: 'bg-[#6B4F3A] text-white', // Arquivada (aba Arquivadas) — marrom, fora do fluxo ativo
+  8: 'bg-[#7A1F1F] text-white', // Cancelado (só aparece na busca pelo nº do protocolo) — vinho
 }
 
 // Mesma família de cor de CORES_ETAPA, só que como texto legível sobre o card branco — usado no
@@ -82,7 +85,11 @@ const TEXTO_ETAPA: Record<number, string> = {
   16: 'text-[#5C7A36] dark:text-[#a3c47c]', // verde folha
   7: 'text-[#00473E] dark:text-[#4fbfae]', // Concluído — igual Testado OK
   14: 'text-[#6B4F3A] dark:text-[#c2a288]', // Arquivada — marrom
+  8: 'text-[#7A1F1F] dark:text-[#e08a8a]', // Cancelado — vinho
 }
+
+// Cards encerrados que só chegam à aba Suporte pela busca do nº do protocolo: são só consulta.
+const STATUS_ENCERRADOS: number[] = [S.CONCLUIDO, S.CANCELADO]
 
 function EtapaBadge({ status, className }: { status: number; className?: string }) {
   return (
@@ -662,8 +669,8 @@ export function MapaSolicitacoes() {
       window.clearTimeout(cliqueCard.current)
       cliqueCard.current = null
     }
-    // Sem permissão de ação não há o que editar — mostra os detalhes em vez de não fazer nada.
-    if (!podeAgir) {
+    // Sem permissão de ação (ou card já encerrado) não há o que editar — mostra os detalhes.
+    if (!podeAgir || STATUS_ENCERRADOS.includes(Number(item.status))) {
       setModalDetalhes(item)
       return
     }
@@ -684,6 +691,8 @@ export function MapaSolicitacoes() {
       { label: 'Histórico de Auditoria', icon: <ScrollText size={13} />, onClick: () => setAuditoriaItem(item), sempre: true },
     ]
     if (!podeAgir) return base
+    // Concluído/cancelado achado pelo nº do protocolo: só consulta, nada de mudar etapa daqui.
+    if (aba === 'suporte' && STATUS_ENCERRADOS.includes(Number(item.status))) return base
 
     // Na aba Arquivadas a única ação de fluxo é voltar o card pro backlog — o resto do menu
     // (mudar etapa, finalizar) só confundiria quem está revisando o que foi engavetado.
@@ -916,7 +925,7 @@ export function MapaSolicitacoes() {
       <div className="flex flex-wrap gap-3 items-end">
         <div className="w-72">
           <Input
-            placeholder="Pesquisar por cliente..."
+            placeholder={aba === 'suporte' ? 'Pesquisar por cliente ou nº do protocolo...' : 'Pesquisar por cliente...'}
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
             icon={<Search className="w-4 h-4" />}
@@ -1338,6 +1347,20 @@ export function MapaSolicitacoes() {
               <p className="text-slate-500 mb-1">Etapa</p>
               <EtapaBadge status={modalDetalhes.status} />
             </div>
+            {Number(modalDetalhes.status) === S.CANCELADO && (
+              <div className="rounded-lg border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 p-2.5">
+                <p className="font-semibold text-red-700 dark:text-red-400 mb-1">Cancelada / recusada</p>
+                <p className="text-slate-700 dark:text-slate-300">
+                  Por <strong>{modalDetalhes.canceladoPorNome ?? '—'}</strong>
+                  {modalDetalhes.dataCancelamento && ` em ${formatarDataHora(modalDetalhes.dataCancelamento)}`}
+                </p>
+                {modalDetalhes.motivoCancelamento?.trim() && (
+                  <p className="mt-1 whitespace-pre-wrap text-slate-700 dark:text-slate-300">
+                    <span className="text-slate-500">Motivo: </span>{modalDetalhes.motivoCancelamento}
+                  </p>
+                )}
+              </div>
+            )}
             <div>
               <p className="text-slate-500 mb-1">Reclamação</p>
               <p className="whitespace-pre-wrap text-slate-700 dark:text-slate-300 leading-relaxed">

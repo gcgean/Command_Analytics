@@ -142,6 +142,10 @@ export interface Solicitacao {
   anexos?: number
   /** 'S' quando foi lançada como bug do sistema (entra como prioridade A). */
   bugSistema?: string | null
+  /** Preenchidos quando a solicitação foi cancelada (achada pela busca do nº do protocolo). */
+  motivoCancelamento?: string | null
+  dataCancelamento?: string | null
+  canceladoPorNome?: string | null
 }
 
 export type StatusPipeline =

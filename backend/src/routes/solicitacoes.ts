@@ -231,12 +231,26 @@ export async function solicitacoesRoutes(app: FastifyInstance) {
     // Bug do sistema também é prioridade (já entra como prioridade A no lançamento).
     if (prioritario === 'true') where.OR = [{ prioritario: 'S' }, { bugSistema: 'S' }]
 
+    // Busca só com dígitos é o nº do protocolo: acha o card em qualquer etapa (inclusive cancelado
+    // ou concluído, que não aparecem em aba nenhuma) e ignora os demais filtros — quem digita o
+    // número quer aquele card, não o recorte atual da tela.
+    const protocolo = /^\d+$/.test(busca?.trim() ?? '') ? Number(busca.trim()) : null
     const itens = await prisma.atendimento.findMany({
-      where,
+      where: protocolo ? { id: protocolo } : where,
       include: INCLUDE_CARD,
       orderBy: { id: 'asc' },
     })
-    return { total: itens.length, data: await comAnexos(itens.map(paraCard)) }
+
+    // Quem cancelou: não há relação Prisma pra cod_usu_cancelamento, então busca à parte.
+    const idsCancelou = [...new Set(itens.map((a) => a.usuarioCancelamentoId).filter((x): x is number => !!x))]
+    const quemCancelou = idsCancelou.length
+      ? await prisma.usuario.findMany({ where: { id: { in: idsCancelou } }, select: { id: true, nomeUsu: true, nomeCompleto: true } })
+      : []
+    const cards = itens.map((a) => ({
+      ...paraCard(a),
+      canceladoPorNome: a.usuarioCancelamentoId ? nome(quemCancelou.find((u) => u.id === a.usuarioCancelamentoId)) : null,
+    }))
+    return { total: cards.length, data: await comAnexos(cards) }
   })
 
   // GET /solicitacoes/arquivadas — aba "Arquivadas": o que foi tirado do backlog sem ser cancelado
