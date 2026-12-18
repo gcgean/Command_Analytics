@@ -746,9 +746,9 @@ export const api = {
     fetchApi<{ ok: boolean }>(`/metas/excluidos/${encodeURIComponent(chave)}`,
       { method: 'DELETE' }),
   getChavesApi: () => fetchApi<ChaveApi[]>('/integracao/chaves'),
-  criarChaveApi: (nome: string, escopo: ChaveApi['escopo'] = 'agenda', usuarioId?: number | null) =>
+  criarChaveApi: (nome: string, escopo: ChaveApi['escopo'] = 'agenda', usuarioId?: number | null, podeLancar = false) =>
     fetchApi<{ id: number; token: string }>('/integracao/chaves', {
-      method: 'POST', body: JSON.stringify({ nome, escopo, usuarioId }),
+      method: 'POST', body: JSON.stringify({ nome, escopo, usuarioId, podeLancar }),
     }),
   revogarChaveApi: (id: number) =>
     fetchApi<{ ok: boolean }>(`/integracao/chaves/${id}`, { method: 'DELETE' }),

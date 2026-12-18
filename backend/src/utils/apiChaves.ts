@@ -25,6 +25,7 @@ export interface ChaveApi {
   escopo: EscopoChave
   usuarioId: number | null
   usuarioNome: string | null
+  podeLancar: boolean
   ativo: boolean
   criadoEm: string | null
   ultimoUsoEm: string | null
@@ -64,12 +65,14 @@ export async function initApiChaves(): Promise<void> {
   await garantirColuna('escopo', `VARCHAR(30) NOT NULL DEFAULT 'agenda'`)
   // Em nome de quem a integração age: é esse usuário que aparece no histórico do que ela grava.
   await garantirColuna('usuario_id', 'INT NULL')
+  // Chave de solicitações só lê e gera notas; gravar card novo é liberado à parte, chave a chave.
+  await garantirColuna('pode_lancar', 'TINYINT(1) NOT NULL DEFAULT 0')
 }
 
 /** Gera a chave e devolve o token em claro — a única vez em que ele existe fora do cliente. */
 export async function criarChave(
   nome: string, criadoPor?: number | null,
-  opcoes: { escopo?: string; usuarioId?: number | null } = {},
+  opcoes: { escopo?: string; usuarioId?: number | null; podeLancar?: boolean } = {},
 ): Promise<{ id: number; token: string }> {
   const limpo = String(nome ?? '').trim().slice(0, 120)
   if (!limpo) throw new Error('Dê um nome à chave — é por ele que se sabe o que revogar.')
@@ -81,15 +84,17 @@ export async function criarChave(
   }
   const token = `ca_${randomBytes(24).toString('hex')}`
   await prisma.$executeRawUnsafe(
-    `INSERT INTO api_chave (nome, token_hash, criado_por, escopo, usuario_id) VALUES (?,?,?,?,?)`,
-    limpo, hash(token), criadoPor ?? null, escopo, usuarioId)
+    `INSERT INTO api_chave (nome, token_hash, criado_por, escopo, usuario_id, pode_lancar)
+     VALUES (?,?,?,?,?,?)`,
+    limpo, hash(token), criadoPor ?? null, escopo, usuarioId,
+    escopo === 'solicitacoes' && opcoes.podeLancar ? 1 : 0)
   const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT LAST_INSERT_ID() AS id`)
   return { id: Number(r?.id ?? 0), token }
 }
 
 export async function listarChaves(): Promise<ChaveApi[]> {
   const linhas = await prisma.$queryRawUnsafe<any[]>(
-    `SELECT k.id, k.nome, k.escopo, k.usuario_id, k.ativo, k.criado_em, k.ultimo_uso_em, k.chamadas,
+    `SELECT k.id, k.nome, k.escopo, k.usuario_id, k.pode_lancar, k.ativo, k.criado_em, k.ultimo_uso_em, k.chamadas,
             COALESCE(NULLIF(u.NOME_USUARIO_COMPLETO, ''), u.NOME_USU) AS usuario_nome
        FROM api_chave k
        LEFT JOIN usuario u ON u.COD_USU = k.usuario_id
@@ -100,6 +105,7 @@ export async function listarChaves(): Promise<ChaveApi[]> {
     escopo: (r.escopo ?? 'agenda') as EscopoChave,
     usuarioId: r.usuario_id ? Number(r.usuario_id) : null,
     usuarioNome: r.usuario_nome ?? null,
+    podeLancar: Number(r.pode_lancar) === 1,
     ativo: Number(r.ativo) === 1,
     criadoEm: r.criado_em ?? null,
     ultimoUsoEm: r.ultimo_uso_em ?? null,
@@ -112,7 +118,7 @@ export async function revogarChave(id: number): Promise<void> {
   await prisma.$executeRawUnsafe(`UPDATE api_chave SET ativo = 0 WHERE id = ?`, Number(id))
 }
 
-export interface ChaveAutenticada { id: number; nome: string; usuarioId: number | null }
+export interface ChaveAutenticada { id: number; nome: string; usuarioId: number | null; podeLancar: boolean }
 
 /**
  * Valida o token e marca o uso. Devolve `null` para chave inexistente, revogada, ausente ou de
@@ -125,7 +131,7 @@ export async function autenticarChave(
   const limpo = String(token ?? '').trim()
   if (!limpo) return null
   const [r] = await prisma.$queryRawUnsafe<any[]>(
-    `SELECT id, nome, usuario_id FROM api_chave
+    `SELECT id, nome, usuario_id, pode_lancar FROM api_chave
       WHERE token_hash = ? AND ativo = 1 AND escopo = ? LIMIT 1`,
     hash(limpo), escopo).catch(() => [])
   if (!r) return null
@@ -135,6 +141,7 @@ export async function autenticarChave(
   return {
     id: Number(r.id), nome: String(r.nome ?? ''),
     usuarioId: r.usuario_id ? Number(r.usuario_id) : null,
+    podeLancar: Number(r.pode_lancar) === 1,
   }
 }
 

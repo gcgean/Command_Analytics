@@ -1886,6 +1886,7 @@ export interface ChaveApi {
   escopo: 'agenda' | 'solicitacoes'
   usuarioId: number | null
   usuarioNome: string | null
+  podeLancar: boolean
   ativo: boolean
   criadoEm: string | null
   ultimoUsoEm: string | null

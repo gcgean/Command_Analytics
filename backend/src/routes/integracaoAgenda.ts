@@ -340,10 +340,11 @@ export async function chavesApiRoutes(app: FastifyInstance) {
   app.get('/', { schema: { tags: ['Integração'] } }, async () => listarChaves())
 
   app.post('/', { schema: { tags: ['Integração'] } }, async (request, reply) => {
-    const { nome, escopo, usuarioId } = request.body as { nome?: string; escopo?: string; usuarioId?: number }
+    const { nome, escopo, usuarioId, podeLancar } =
+      request.body as { nome?: string; escopo?: string; usuarioId?: number; podeLancar?: boolean }
     try {
       const r = await criarChave(
-        String(nome ?? ''), Number((request.user as any)?.id || 0) || null, { escopo, usuarioId })
+        String(nome ?? ''), Number((request.user as any)?.id || 0) || null, { escopo, usuarioId, podeLancar: podeLancar === true })
       // O token aparece uma vez só. Quem não guardar agora gera outra chave.
       return reply.status(201).send(r)
     } catch (e: any) {

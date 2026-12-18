@@ -211,10 +211,15 @@ async function alterarStatus(atendimentoId: number, usuarioId: number, status: n
  * Toda ação que grava passa por aqui. Ver a tela (permissão 'solicitacoes') não dá direito de
  * mexer na etapa — pra isso o usuário precisa de 'solicitacoes-acoes'.
  */
+/** Se o usuário pode mexer nas solicitações (lançar, mudar etapa) — a mesma regra da tela. */
+export async function podeAgirEmSolicitacoes(usuarioId: number): Promise<boolean> {
+  const permissoes = await getUserPermissions(usuarioId)
+  return permissoes.includes('*') || permissoes.includes('solicitacoes-acoes')
+}
+
 async function exigirPermissaoDeAcao(request: FastifyRequest, reply: FastifyReply) {
   const usuarioId = Number((request.user as any)?.id || 0)
-  const permissoes = await getUserPermissions(usuarioId)
-  if (!permissoes.includes('*') && !permissoes.includes('solicitacoes-acoes')) {
+  if (!(await podeAgirEmSolicitacoes(usuarioId))) {
     return reply.status(403).send({ error: 'Você não tem permissão para alterar a etapa das solicitações.' })
   }
 }
@@ -296,6 +301,139 @@ export async function gerarNotaAtualizacao(
   }
 
   return { total: itens.length, texto: comTexto.length ? [...cabecalho, blocos.join('\n\n')].join('\n') : '' }
+}
+
+/**
+ * Lança uma solicitação nova — a aba "Salvar atendimento" do lançamento. Usado pela tela e pela
+ * integração por chave de API, para as duas portas seguirem a mesma regra de abertura, o mesmo
+ * log, a mesma auditoria e a mesma notificação ao desenvolvedor.
+ */
+export async function lancarSolicitacao(
+  b: Record<string, any>, usuarioId: number, observacaoLog = 'Atendimento lançado',
+): Promise<{ ok: true; id: number } | { ok: false; status: number; erro: string }> {
+  if (!b.clienteId) return { ok: false, status: 400, erro: 'Selecione o cliente.' }
+  if (!b.observacoes?.trim()) return { ok: false, status: 400, erro: 'Descreva os dados do atendimento.' }
+  if (!b.desenvolvedorId) return { ok: false, status: 400, erro: 'Selecione o desenvolvedor responsável.' }
+  if (!b.projetoId) return { ok: false, status: 400, erro: 'Informe o projeto da solicitação.' }
+
+  // Todas as etapas do fluxo de desenvolvimento — dá pra lançar direto no ponto em que o item está.
+  const statusAbertura: number[] = [1, 2, 3, 4, 6, 9, 10, 11, 13, 16, 17]
+  const status = Number(b.status ?? STATUS.EM_ATENDIMENTO)
+  if (!statusAbertura.includes(status)) {
+    return { ok: false, status: 400, erro: 'Status de abertura inválido.' }
+  }
+  if (status === STATUS.AGUARDANDO_TESTES && !b.desenvolvedorId) {
+    return { ok: false, status: 400, erro: 'Vincule um desenvolvedor para abrir aguardando testes.' }
+  }
+
+  const agora = new Date()
+  const bug = b.bugSistema ? 'S' : ''
+  const criado = await prisma.atendimento.create({
+    data: {
+      clienteId: Number(b.clienteId),
+      tipoContato: Number(b.tipoContato ?? 0),
+      observacoes: paraLatin1(String(b.observacoes)).slice(0, 5000),
+      status,
+      dataAbertura: agora,
+      dataAtendimento: b.dataAtendimento ? new Date(b.dataAtendimento) : agora,
+      usuarioLancId: usuarioId,
+      // O Delphi grava 'S' ou string vazia — não 'N'. Manter igual pra não divergir das telas legadas.
+      prioritario: b.urgente ? 'S' : '',
+      foraHorario: b.foraHorario ? 'S' : '',
+      bugSistema: bug,
+      // Bug do sistema entra como prioridade A, exatamente como no lançamento legado.
+      prioridade: bug ? 'A' : '',
+      // Sem técnico escolhido o atendimento fica com quem lançou.
+      tecnicoId: b.tecnicoId ? Number(b.tecnicoId) : usuarioId,
+      desenvolvedorId: b.desenvolvedorId ? Number(b.desenvolvedorId) : null,
+      projetoId: b.projetoId ? Number(b.projetoId) : null,
+    },
+    select: { id: true },
+  })
+
+  await gravarLog(criado.id, usuarioId, observacaoLog)
+  await registrarAuditoria({
+    tabela: 'atendimentos',
+    registroId: criado.id,
+    acao: 'CRIACAO',
+    usuarioId,
+    dadosDepois: { clienteId: Number(b.clienteId), status, observacoes: String(b.observacoes).slice(0, 500) },
+  })
+  void notificarAtualizacaoSolicitacao(criado.id, usuarioId, 'Nova solicitação para você', { apenasDesenvolvedor: true, rotuloAutor: 'Lançado por' })
+  return { ok: true, id: criado.id }
+}
+
+/**
+ * Troca de etapa do fluxo — o PATCH /:id/status da tela. Compartilhado com a integração por chave
+ * de API para as duas portas seguirem as mesmas travas, o mesmo log e a mesma notificação.
+ */
+export async function mudarStatusSolicitacao(
+  id: number, status: number, observacao: string | undefined, usuarioId: number, sufixoLog = '',
+): Promise<{ ok: true } | { ok: false; status: number; erro: string }> {
+  const permitidos: number[] = [
+    STATUS.EM_FILA, STATUS.AGUARDANDO_CLIENTE, STATUS.AGUARDANDO_PROCEDIMENTO_SUPORTE,
+    STATUS.EM_ATENDIMENTO, STATUS.AGUARDANDO_ANALISE_DEV, STATUS.EM_ANALISE_DEV,
+    STATUS.APROVADO_DEV, STATUS.EM_DESENVOLVIMENTO, STATUS.AGUARDANDO_TESTES,
+    STATUS.EM_TESTES, STATUS.TESTADO_OK, STATUS.CORRIGIDO_DEV, STATUS.TESTADO_COM_ERRO,
+  ]
+  if (!permitidos.includes(Number(status))) {
+    return { ok: false, status: 400, erro: 'Status não permitido por esta tela.' }
+  }
+
+  const atual = await prisma.atendimento.findUnique({
+    where: { id: id },
+    select: { id: true, status: true, desenvolvedorId: true, projetoId: true },
+  })
+  if (!atual) return { ok: false, status: 404, erro: 'Solicitação não encontrada.' }
+
+  // Sem projeto a solicitação não entra no painel de desempenho nem na verificação de versão dos
+  // clientes — então a etapa não anda até alguém informar qual é.
+  if (!atual.projetoId) {
+    return { ok: false, status: 400, erro: 'Informe o projeto desta solicitação antes de mudar a etapa (use Alterar / Finalizar).' }
+  }
+
+  // Mesma trava do Delphi: sem desenvolvedor vinculado não vai pra desenvolvimento.
+  if (Number(status) === STATUS.EM_DESENVOLVIMENTO && !atual.desenvolvedorId) {
+    return { ok: false, status: 400, erro: 'Vincule um desenvolvedor antes de colocar em desenvolvimento.' }
+  }
+
+  // Justificativa é o que aparece no log — o Delphi pede ela nesses dois passos.
+  // Voltar pro desenvolvimento também exige o porquê: é o registro de por que o item regrediu.
+  const exigeJustificativa: number[] = [STATUS.TESTADO_COM_ERRO, STATUS.CORRIGIDO_DEV, STATUS.EM_ATENDIMENTO]
+  if (exigeJustificativa.includes(Number(status)) && !observacao?.trim()) {
+    return { ok: false, status: 400, erro: 'Informe a justificativa para essa alteração.' }
+  }
+
+  const rotulos: Record<number, string> = {
+    [STATUS.EM_FILA]: 'Em Fila',
+    [STATUS.AGUARDANDO_CLIENTE]: 'Aguardando Cliente',
+    [STATUS.AGUARDANDO_PROCEDIMENTO_SUPORTE]: 'Aguardando Procedimento do Suporte',
+    [STATUS.EM_ATENDIMENTO]: 'Voltou para Aguardando Desenvolvimento',
+    [STATUS.AGUARDANDO_ANALISE_DEV]: 'Aguardando Análise do Desenvolvimento',
+    [STATUS.EM_ANALISE_DEV]: 'Em Análise pelo Desenvolvimento',
+    [STATUS.APROVADO_DEV]: 'Aprovado pelo Desenvolvimento',
+    [STATUS.EM_DESENVOLVIMENTO]: 'Em Desenvolvimento',
+    [STATUS.AGUARDANDO_TESTES]: 'Aguardando Testes',
+    [STATUS.EM_TESTES]: 'Em Testes',
+    [STATUS.TESTADO_OK]: 'Testado OK',
+    [STATUS.CORRIGIDO_DEV]: 'Corrigido pelo desenvolvimento',
+    [STATUS.TESTADO_COM_ERRO]: 'Testado com Erros',
+  }
+  const texto = (observacao?.trim()
+    ? `${rotulos[Number(status)]}: ${observacao.trim()}`
+    : rotulos[Number(status)]) + sufixoLog
+
+  await alterarStatus(id, usuarioId, Number(status), texto)
+  await registrarAuditoria({
+    tabela: 'atendimentos',
+    registroId: id,
+    acao: 'STATUS',
+    usuarioId,
+    dadosAntes: { status: atual.status },
+    dadosDepois: { status: Number(status), observacao: observacao?.trim() || null },
+  })
+  void notificarAtualizacaoSolicitacao(id, usuarioId, texto)
+  return { ok: true }
 }
 
 export async function solicitacoesRoutes(app: FastifyInstance) {
@@ -592,56 +730,9 @@ export async function solicitacoesRoutes(app: FastifyInstance) {
     const b = request.body as Record<string, any>
     const usuarioId = Number((request.user as any)?.id || 0)
 
-    if (!b.clienteId) return reply.status(400).send({ error: 'Selecione o cliente.' })
-    if (!b.observacoes?.trim()) return reply.status(400).send({ error: 'Descreva os dados do atendimento.' })
-    if (!b.desenvolvedorId) return reply.status(400).send({ error: 'Selecione o desenvolvedor responsável.' })
-    if (!b.projetoId) return reply.status(400).send({ error: 'Informe o projeto da solicitação.' })
-
-    // Todas as etapas do fluxo de desenvolvimento — dá pra lançar direto no ponto em que o item está.
-    const statusAbertura: number[] = [1, 2, 3, 4, 6, 9, 10, 11, 13, 16, 17]
-    const status = Number(b.status ?? STATUS.EM_ATENDIMENTO)
-    if (!statusAbertura.includes(status)) {
-      return reply.status(400).send({ error: 'Status de abertura inválido.' })
-    }
-    if (status === STATUS.AGUARDANDO_TESTES && !b.desenvolvedorId) {
-      return reply.status(400).send({ error: 'Vincule um desenvolvedor para abrir aguardando testes.' })
-    }
-
-    const agora = new Date()
-    const bug = b.bugSistema ? 'S' : ''
-    const criado = await prisma.atendimento.create({
-      data: {
-        clienteId: Number(b.clienteId),
-        tipoContato: Number(b.tipoContato ?? 0),
-        observacoes: paraLatin1(String(b.observacoes)).slice(0, 5000),
-        status,
-        dataAbertura: agora,
-        dataAtendimento: b.dataAtendimento ? new Date(b.dataAtendimento) : agora,
-        usuarioLancId: usuarioId,
-        // O Delphi grava 'S' ou string vazia — não 'N'. Manter igual pra não divergir das telas legadas.
-        prioritario: b.urgente ? 'S' : '',
-        foraHorario: b.foraHorario ? 'S' : '',
-        bugSistema: bug,
-        // Bug do sistema entra como prioridade A, exatamente como no lançamento legado.
-        prioridade: bug ? 'A' : '',
-        // Sem técnico escolhido o atendimento fica com quem lançou.
-        tecnicoId: b.tecnicoId ? Number(b.tecnicoId) : usuarioId,
-        desenvolvedorId: b.desenvolvedorId ? Number(b.desenvolvedorId) : null,
-        projetoId: b.projetoId ? Number(b.projetoId) : null,
-      },
-      select: { id: true },
-    })
-
-    await gravarLog(criado.id, usuarioId, 'Atendimento lançado')
-    await registrarAuditoria({
-      tabela: 'atendimentos',
-      registroId: criado.id,
-      acao: 'CRIACAO',
-      usuarioId,
-      dadosDepois: { clienteId: Number(b.clienteId), status, observacoes: String(b.observacoes).slice(0, 500) },
-    })
-    void notificarAtualizacaoSolicitacao(criado.id, usuarioId, 'Nova solicitação para você', { apenasDesenvolvedor: true, rotuloAutor: 'Lançado por' })
-    return reply.status(201).send({ ok: true, id: criado.id })
+    const r = await lancarSolicitacao(b, usuarioId)
+    if (!r.ok) return reply.status(r.status).send({ error: r.erro })
+    return reply.status(201).send({ ok: true, id: r.id })
   })
 
   // PUT /solicitacoes/:id — Alterar Atendimento
@@ -847,71 +938,8 @@ export async function solicitacoesRoutes(app: FastifyInstance) {
     const { status, observacao } = request.body as { status: number; observacao?: string }
     const usuarioId = Number((request.user as any)?.id || 0)
 
-    const permitidos: number[] = [
-      STATUS.EM_FILA, STATUS.AGUARDANDO_CLIENTE, STATUS.AGUARDANDO_PROCEDIMENTO_SUPORTE,
-      STATUS.EM_ATENDIMENTO, STATUS.AGUARDANDO_ANALISE_DEV, STATUS.EM_ANALISE_DEV,
-      STATUS.APROVADO_DEV, STATUS.EM_DESENVOLVIMENTO, STATUS.AGUARDANDO_TESTES,
-      STATUS.EM_TESTES, STATUS.TESTADO_OK, STATUS.CORRIGIDO_DEV, STATUS.TESTADO_COM_ERRO,
-    ]
-    if (!permitidos.includes(Number(status))) {
-      return reply.status(400).send({ error: 'Status não permitido por esta tela.' })
-    }
-
-    const atual = await prisma.atendimento.findUnique({
-      where: { id: Number(id) },
-      select: { id: true, status: true, desenvolvedorId: true, projetoId: true },
-    })
-    if (!atual) return reply.status(404).send({ error: 'Solicitação não encontrada.' })
-
-    // Sem projeto a solicitação não entra no painel de desempenho nem na verificação de versão dos
-    // clientes — então a etapa não anda até alguém informar qual é.
-    if (!atual.projetoId) {
-      return reply.status(400).send({
-        error: 'Informe o projeto desta solicitação antes de mudar a etapa (use Alterar / Finalizar).',
-      })
-    }
-
-    // Mesma trava do Delphi: sem desenvolvedor vinculado não vai pra desenvolvimento.
-    if (Number(status) === STATUS.EM_DESENVOLVIMENTO && !atual.desenvolvedorId) {
-      return reply.status(400).send({ error: 'Vincule um desenvolvedor antes de colocar em desenvolvimento.' })
-    }
-
-    // Justificativa é o que aparece no log — o Delphi pede ela nesses dois passos.
-    // Voltar pro desenvolvimento também exige o porquê: é o registro de por que o item regrediu.
-    const exigeJustificativa: number[] = [STATUS.TESTADO_COM_ERRO, STATUS.CORRIGIDO_DEV, STATUS.EM_ATENDIMENTO]
-    if (exigeJustificativa.includes(Number(status)) && !observacao?.trim()) {
-      return reply.status(400).send({ error: 'Informe a justificativa para essa alteração.' })
-    }
-
-    const rotulos: Record<number, string> = {
-      [STATUS.EM_FILA]: 'Em Fila',
-      [STATUS.AGUARDANDO_CLIENTE]: 'Aguardando Cliente',
-      [STATUS.AGUARDANDO_PROCEDIMENTO_SUPORTE]: 'Aguardando Procedimento do Suporte',
-      [STATUS.EM_ATENDIMENTO]: 'Voltou para Aguardando Desenvolvimento',
-      [STATUS.AGUARDANDO_ANALISE_DEV]: 'Aguardando Análise do Desenvolvimento',
-      [STATUS.EM_ANALISE_DEV]: 'Em Análise pelo Desenvolvimento',
-      [STATUS.APROVADO_DEV]: 'Aprovado pelo Desenvolvimento',
-      [STATUS.EM_DESENVOLVIMENTO]: 'Em Desenvolvimento',
-      [STATUS.AGUARDANDO_TESTES]: 'Aguardando Testes',
-      [STATUS.EM_TESTES]: 'Em Testes',
-      [STATUS.TESTADO_OK]: 'Testado OK',
-      [STATUS.CORRIGIDO_DEV]: 'Corrigido pelo desenvolvimento',
-      [STATUS.TESTADO_COM_ERRO]: 'Testado com Erros',
-    }
-    const texto = observacao?.trim()
-      ? `${rotulos[Number(status)]}: ${observacao.trim()}`
-      : rotulos[Number(status)]
-
-    await alterarStatus(Number(id), usuarioId, Number(status), texto)
-    await registrarAuditoria({
-      tabela: 'atendimentos',
-      registroId: Number(id),
-      acao: 'STATUS',
-      usuarioId,
-      dadosAntes: { status: atual.status },
-      dadosDepois: { status: Number(status), observacao: observacao?.trim() || null },
-    })
-    void notificarAtualizacaoSolicitacao(Number(id), usuarioId, texto)
+    const r = await mudarStatusSolicitacao(Number(id), Number(status), observacao, usuarioId)
+    if (!r.ok) return reply.status(r.status).send({ error: r.erro })
     return { ok: true }
   })
 

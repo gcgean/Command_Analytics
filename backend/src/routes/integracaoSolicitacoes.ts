@@ -1,9 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { prisma } from '../database/client'
+import { paraLatin1 } from '../utils/textoLatin1'
 import {
   autenticarChave, dentroDoLimite, tokenDaRequisicao, type ChaveAutenticada,
 } from '../utils/apiChaves'
-import { STATUS, gerarNotaAtualizacao } from './solicitacoes'
+import {
+  STATUS, gerarNotaAtualizacao, lancarSolicitacao, mudarStatusSolicitacao, podeAgirEmSolicitacoes,
+} from './solicitacoes'
 
 /**
  * API de solicitações para automatizar as notas de atualização.
@@ -14,7 +17,21 @@ import { STATUS, gerarNotaAtualizacao } from './solicitacoes'
  *
  * Só entra chave do escopo `solicitacoes`, e toda chave desse escopo tem um usuário dono: é em
  * nome dele que a marca de nota e o histórico das solicitações são gravados.
+ *
+ * Gravar — lançar card novo ou mudar a etapa — é liberado à parte (`pode_lancar` na chave) e
+ * ainda exige que o dono tenha, na tela, a permissão de agir nas solicitações.
  */
+
+/** As etapas que a integração pode marcar, pelo nome que ela usa. */
+const STATUS_GRAVAVEIS: Record<string, number> = {
+  em_desenvolvimento: STATUS.EM_DESENVOLVIMENTO,
+  aguardando_testes: STATUS.AGUARDANDO_TESTES,
+}
+/** Card fechado não se reabre por integração — só pela tela, por alguém olhando. */
+const STATUS_FECHADOS: number[] = [STATUS.CONCLUIDO, STATUS.CANCELADO, STATUS.ARQUIVADO]
+
+/** Janela em que a mesma descrição para o mesmo cliente é tratada como reenvio. */
+const JANELA_DUPLICADO_MIN = 10
 
 /** Os status que a integração enxerga, pelo nome que ela usa nos filtros. */
 const STATUS_POR_NOME: Record<string, number> = {
@@ -47,6 +64,36 @@ const ehData = (v: any) => /^\d{4}-\d{2}-\d{2}$/.test(String(v ?? ''))
 const paraLista = (v?: string) =>
   String(v ?? '').split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0)
 const nomeUsuario = (u: any) => u?.nomeCompleto || u?.nomeUsu || null
+const soDigitos = (v: any) => String(v ?? '').replace(/\D/g, '')
+
+/**
+ * Acha o cliente pelo código ou pelo CPF/CNPJ. O documento é gravado com ou sem máscara,
+ * conforme quem cadastrou — por isso a comparação é só pelos dígitos. Mais de um cadastro com
+ * o mesmo documento é recusado: escolher um ao acaso lançaria o card no cliente errado.
+ */
+async function resolverCliente(clienteId: any, documento: any):
+  Promise<{ ok: true; id: number } | { ok: false; erro: string }> {
+  if (clienteId) {
+    const id = Number(clienteId)
+    const c = Number.isInteger(id) && id > 0
+      ? await prisma.cliente.findUnique({ where: { id }, select: { id: true } })
+      : null
+    return c ? { ok: true, id: c.id } : { ok: false, erro: `Cliente ${clienteId} não encontrado.` }
+  }
+  const doc = soDigitos(documento)
+  if (doc.length !== 11 && doc.length !== 14) {
+    return { ok: false, erro: 'Informe clienteId ou documento (CPF com 11 dígitos ou CNPJ com 14).' }
+  }
+  const achados = await prisma.$queryRawUnsafe<Array<{ id: number }>>(
+    `SELECT cod_cli AS id FROM cliente
+      WHERE REPLACE(REPLACE(REPLACE(REPLACE(CNPJ_CLI, '.', ''), '/', ''), '-', ''), ' ', '') = ?
+      LIMIT 2`, doc)
+  if (!achados.length) return { ok: false, erro: `Nenhum cliente com o documento ${doc}.` }
+  if (achados.length > 1) {
+    return { ok: false, erro: `Mais de um cliente com o documento ${doc}. Informe o clienteId.` }
+  }
+  return { ok: true, id: Number(achados[0].id) }
+}
 
 /**
  * Filtro dos status aceitos. Finalizada só conta se passou pelo desenvolvimento, como na aba
@@ -67,6 +114,15 @@ function filtroStatusAceitos(statusLista: number[], faixa?: { gte?: Date; lt?: D
     grupos.push({ status: { in: emTeste }, ...(faixa ? { dataUltAlteracao: faixa } : {}) })
   }
   return grupos
+}
+
+/** Motivo de a chave não poder gravar, ou null se pode. */
+async function bloqueioDeGravacao(chave: ChaveAutenticada): Promise<string | null> {
+  if (!chave.podeLancar) return 'Esta chave não tem permissão para lançar ou mudar a etapa de solicitações.'
+  if (!(await podeAgirEmSolicitacoes(Number(chave.usuarioId)))) {
+    return 'O usuário dono da chave não tem permissão para agir nas solicitações.'
+  }
+  return null
 }
 
 export async function integracaoSolicitacoesRoutes(app: FastifyInstance) {
@@ -154,6 +210,127 @@ export async function integracaoSolicitacoesRoutes(app: FastifyInstance) {
       }))
 
     return { total: data.length, data }
+  })
+
+  /** Projetos ativos — os ids que o lançamento aceita em projetoId. */
+  app.get('/projetos', { schema: { tags: ['Integração'] } }, async () => {
+    const projetos = await prisma.projeto.findMany({
+      where: { ativo: true }, select: { id: true, nome: true }, orderBy: { nome: 'asc' },
+    })
+    return { data: projetos }
+  })
+
+  /** Usuários ativos — os ids que o lançamento aceita em desenvolvedorId e tecnicoId. */
+  app.get('/usuarios', { schema: { tags: ['Integração'] } }, async () => {
+    const usuarios = await prisma.usuario.findMany({
+      where: { ativo: 'S' }, select: { id: true, nomeUsu: true, nomeCompleto: true },
+      orderBy: { nomeUsu: 'asc' },
+    })
+    return { data: usuarios.map((u) => ({ id: u.id, nome: nomeUsuario(u) })) }
+  })
+
+  /**
+   * POST /api/integracao/solicitacoes
+   * Body: { clienteId | documento, descricao, projetoId, desenvolvedorId,
+   *         status?, tecnicoId?, urgente?, bugSistema? }
+   *
+   * Lança o card como a tela de Novo atendimento: mesmas validações, log, auditoria e aviso ao
+   * desenvolvedor. Quem lança é o dono da chave.
+   */
+  app.post('/', { schema: { tags: ['Integração'] } }, async (request: RequisicaoComChave, reply) => {
+    const chave = request.chave!
+    const usuarioId = Number(chave.usuarioId)
+    const bloqueio = await bloqueioDeGravacao(chave)
+    if (bloqueio) return reply.status(403).send({ error: bloqueio })
+
+    const b = (request.body ?? {}) as Record<string, any>
+    const descricao = String(b.descricao ?? '').trim()
+    if (!descricao) return reply.status(400).send({ error: 'Informe a descricao da solicitação.' })
+
+    const cliente = await resolverCliente(b.clienteId, b.documento)
+    if (!cliente.ok) return reply.status(400).send({ error: cliente.erro })
+
+    const projetoId = Number(b.projetoId)
+    const projeto = Number.isInteger(projetoId) && projetoId > 0
+      ? await prisma.projeto.findFirst({ where: { id: projetoId, ativo: true }, select: { id: true } })
+      : null
+    if (!projeto) return reply.status(400).send({ error: 'projetoId inválido ou inativo. Veja GET /projetos.' })
+
+    const idsUsuario = [b.desenvolvedorId, b.tecnicoId].filter((v) => v !== undefined && v !== null && v !== '')
+      .map(Number)
+    if (idsUsuario.some((n) => !Number.isInteger(n) || n <= 0)) {
+      return reply.status(400).send({ error: 'desenvolvedorId e tecnicoId devem ser ids de usuário. Veja GET /usuarios.' })
+    }
+    if (idsUsuario.length) {
+      const ativos = await prisma.usuario.count({ where: { id: { in: idsUsuario }, ativo: 'S' } })
+      if (ativos !== new Set(idsUsuario).size) {
+        return reply.status(400).send({ error: 'desenvolvedorId ou tecnicoId não é um usuário ativo. Veja GET /usuarios.' })
+      }
+    }
+
+    // Reenvio ou laço do outro sistema: o mesmo texto para o mesmo cliente há poucos minutos é o
+    // mesmo card. O texto é comparado já convertido, como fica gravado.
+    const limite = new Date(Date.now() - JANELA_DUPLICADO_MIN * 60_000)
+    const recentes = await prisma.atendimento.findMany({
+      where: { clienteId: cliente.id, dataAbertura: { gte: limite } },
+      select: { id: true, observacoes: true },
+    })
+    const alvo = paraLatin1(descricao).slice(0, 5000).trim()
+    const repetido = recentes.find((a) => String(a.observacoes ?? '').trim() === alvo)
+    if (repetido) {
+      return reply.status(409).send({
+        error: `Já existe uma solicitação igual para este cliente lançada há menos de ${JANELA_DUPLICADO_MIN} minutos.`,
+        id: repetido.id,
+      })
+    }
+
+    const r = await lancarSolicitacao({
+      clienteId: cliente.id,
+      observacoes: descricao,
+      projetoId,
+      desenvolvedorId: b.desenvolvedorId,
+      tecnicoId: b.tecnicoId,
+      status: b.status,
+      urgente: b.urgente === true,
+      bugSistema: b.bugSistema === true,
+    }, usuarioId, `Atendimento lançado (API: ${chave.nome})`)
+    if (!r.ok) return reply.status(r.status).send({ error: r.erro })
+    return reply.status(201).send({ ok: true, id: r.id })
+  })
+
+  /**
+   * PATCH /api/integracao/solicitacoes/:id/status
+   * Body: { status: "em_desenvolvimento" | "aguardando_testes", observacao? }
+   *
+   * Mesmas travas da tela (projeto informado; desenvolvedor vinculado para ir a desenvolvimento),
+   * mais uma: card concluído, cancelado ou arquivado não se mexe por aqui.
+   */
+  app.patch('/:id/status', { schema: { tags: ['Integração'] } }, async (request: RequisicaoComChave, reply) => {
+    const chave = request.chave!
+    const bloqueio = await bloqueioDeGravacao(chave)
+    if (bloqueio) return reply.status(403).send({ error: bloqueio })
+
+    const id = Number((request.params as { id: string }).id)
+    if (!Number.isInteger(id) || id <= 0) return reply.status(400).send({ error: 'Id inválido.' })
+
+    const b = (request.body ?? {}) as { status?: string; observacao?: string }
+    const status = STATUS_GRAVAVEIS[String(b.status ?? '').trim().toLowerCase()]
+    if (!status) {
+      return reply.status(400).send({ error: `Status inválido. Use: ${Object.keys(STATUS_GRAVAVEIS).join(', ')}.` })
+    }
+
+    const atual = await prisma.atendimento.findUnique({ where: { id }, select: { status: true } })
+    if (!atual) return reply.status(404).send({ error: 'Solicitação não encontrada.' })
+    if (STATUS_FECHADOS.includes(Number(atual.status))) {
+      return reply.status(409).send({ error: 'A solicitação está concluída, cancelada ou arquivada. Reabra pela tela.' })
+    }
+    // Já está na etapa pedida: nada a fazer, e não vale poluir o log nem notificar de novo.
+    if (Number(atual.status) === status) return { ok: true, alterado: false }
+
+    const observacao = typeof b.observacao === 'string' ? b.observacao.slice(0, 250) : undefined
+    const r = await mudarStatusSolicitacao(id, status, observacao, Number(chave.usuarioId), ` (API: ${chave.nome})`)
+    if (!r.ok) return reply.status(r.status).send({ error: r.erro })
+    return { ok: true, alterado: true }
   })
 
   /**

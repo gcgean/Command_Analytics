@@ -39,6 +39,7 @@ export function ChavesApi() {
   const [nome, setNome] = useState('')
   const [escopo, setEscopo] = useState<ChaveApi['escopo']>('agenda')
   const [usuarioId, setUsuarioId] = useState('')
+  const [podeLancar, setPodeLancar] = useState(false)
   const [usuarios, setUsuarios] = useState<Usuario[]>([])
   const [criando, setCriando] = useState(false)
   const [tokenNovo, setTokenNovo] = useState<{ nome: string; token: string } | null>(null)
@@ -75,10 +76,12 @@ export function ChavesApi() {
     setCriando(true)
     try {
       const r = await api.criarChaveApi(limpo, escopo,
-        escopo === 'solicitacoes' ? Number(usuarioId) : null)
+        escopo === 'solicitacoes' ? Number(usuarioId) : null,
+        escopo === 'solicitacoes' && podeLancar)
       setTokenNovo({ nome: limpo, token: r.token })
       setNome('')
       setUsuarioId('')
+      setPodeLancar(false)
       await carregar()
     } catch (e: any) {
       toast.error(e?.message || 'Não foi possível criar a chave.')
@@ -163,7 +166,8 @@ export function ChavesApi() {
         <p className="text-xs text-slate-500 mb-3">
           Uma chave por aplicação. Assim dá para cortar o acesso de uma sem derrubar as outras.
           A chave só abre a integração do tipo escolhido. Nas de Solicitações, as notas geradas
-          ficam no histórico em nome do usuário dono.
+          ficam no histórico em nome do usuário dono. Sem "Pode lançar e mudar etapa", ela só
+          lista e gera notas.
         </p>
         <div className="flex flex-wrap gap-2">
           <select className="input-field w-44" value={escopo}
@@ -177,6 +181,12 @@ export function ChavesApi() {
                 placeholder="Usuário dono da chave" searchPlaceholder="Buscar usuário..."
                 options={usuarios.map((u) => ({ value: String(u.id), label: u.nome || u.nomeUsu || `#${u.id}` }))} />
             </div>
+          )}
+          {escopo === 'solicitacoes' && (
+            <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+              <input type="checkbox" checked={podeLancar} onChange={(e) => setPodeLancar(e.target.checked)} />
+              Pode lançar e mudar etapa
+            </label>
           )}
           <input
             className="input-field flex-1 min-w-[16rem]"
@@ -218,6 +228,9 @@ export function ChavesApi() {
                     <td className="table-cell text-slate-500">
                       {NOME_ESCOPO[c.escopo] ?? c.escopo}
                       {c.usuarioNome && <span className="block text-[11px]">em nome de {c.usuarioNome}</span>}
+                      {c.escopo === 'solicitacoes' && (
+                        <span className="block text-[11px]">{c.podeLancar ? 'lança e muda etapa' : 'só leitura e notas'}</span>
+                      )}
                     </td>
                     <td className="table-cell">
                       <span className={clsx('badge', c.ativo
@@ -276,6 +289,25 @@ DEL  /api/integracao/agenda/agendamentos/:id`}</pre>
 POST /api/integracao/solicitacoes/notas-atualizacao
      { "ids": [258951, 256956] }   → { "total": 2, "texto": "NOTAS DE ATUALIZAÇÃO — ..." }`}</pre>
         </div>
+        <p className="text-xs text-slate-500 mt-3 mb-2">
+          Com "Pode lançar e mudar etapa": lançar o card e marcar em desenvolvimento ou
+          aguardando testes. Os ids de projeto e de usuário saem das duas consultas de apoio.
+        </p>
+        <div className="rounded-xl bg-slate-900 text-slate-100 p-3 overflow-x-auto">
+          <pre className="text-[11px] leading-relaxed">{`GET   /api/integracao/solicitacoes/projetos
+GET   /api/integracao/solicitacoes/usuarios
+POST  /api/integracao/solicitacoes
+      { "documento": "00000000000191", "descricao": "Ajustar relatório de vendas",
+        "projetoId": 3, "desenvolvedorId": 49, "urgente": false, "bugSistema": false }
+      (ou "clienteId": 1234 no lugar de "documento")
+PATCH /api/integracao/solicitacoes/258951/status
+      { "status": "em_desenvolvimento" }   ou   { "status": "aguardando_testes" }`}</pre>
+        </div>
+        <p className="text-xs text-slate-500 mt-3">
+          O mesmo texto para o mesmo cliente em menos de 10 minutos é recusado (<strong>409</strong>,
+          com o id do card que já existe). Card concluído, cancelado ou arquivado não muda de etapa
+          pela API.
+        </p>
         <p className="text-xs text-slate-500 mt-3">
           O horário é conferido de novo na hora de gravar: se alguém ocupar a vaga entre a
           consulta e o envio, a resposta é <strong>409</strong> e nada é agendado. Limite de 120
