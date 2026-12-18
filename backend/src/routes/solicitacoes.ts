@@ -219,6 +219,85 @@ async function exigirPermissaoDeAcao(request: FastifyRequest, reply: FastifyRepl
   }
 }
 
+/**
+ * Monta o texto da nota de atualização das solicitações escolhidas e marca cada uma como "já
+ * saiu em nota". Usado pelo botão da aba Finalizadas e pela integração por chave de API — a
+ * nota sai igual pelos dois caminhos. Devolve `null` se nenhum id existir.
+ */
+export async function gerarNotaAtualizacao(
+  lista: number[], usuarioId: number, observacaoLog = 'Incluída na nota de atualização',
+): Promise<{ total: number; texto: string } | null> {
+  const itens = await prisma.atendimento.findMany({
+    where: { id: { in: lista } },
+    select: { id: true, observacoes: true, solucao: true, projeto: { select: { nome: true } } },
+    orderBy: { dataFechamento: 'asc' },
+  })
+  if (!itens.length) return null
+
+  // O que o pessoal digita vem cheio de linha em branco, espaço no fim e indentação solta.
+  // Limpa cada linha e derruba sequências de linhas vazias, senão a lista sai esparramada.
+  const limpar = (texto: string) =>
+    texto
+      .split('\n')
+      .map((linha) => linha.trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+
+  // Duas solicitações do mesmo pedido (cliente diferente, mesmo texto) viram uma linha só.
+  const vistos = new Map<string, { projeto: string | null; texto: string }>()
+  for (const a of itens) {
+    const texto = limpar(a.observacoes ?? '')
+    if (!texto) continue
+    const chave = texto.toLowerCase()
+    if (!vistos.has(chave)) vistos.set(chave, { projeto: a.projeto?.nome ?? null, texto })
+  }
+  const comTexto = [...vistos.values()]
+
+  const cabecalho = [
+    `NOTAS DE ATUALIZAÇÃO — ${new Date().toLocaleDateString('pt-BR')}`,
+    `${itens.length} ${itens.length === 1 ? 'solicitação' : 'solicitações'}` +
+      (comTexto.length !== itens.length ? ` · ${comTexto.length} descrição(ões) distinta(s)` : ''),
+    '',
+  ]
+
+  // Sem número de item nem número do ticket: a nota vai pro cliente, e id interno não diz nada
+  // pra ele. Agrupa por projeto (na ordem em que apareceram) pra não repetir o nome do projeto
+  // linha a linha.
+  const porProjeto = new Map<string, typeof comTexto>()
+  for (const a of comTexto) {
+    const chave = a.projeto ?? ''
+    const grupo = porProjeto.get(chave)
+    if (grupo) grupo.push(a)
+    else porProjeto.set(chave, [a])
+  }
+
+  const blocos = [...porProjeto.entries()].map(([projeto, itensDoProjeto]) => {
+    const corpo = itensDoProjeto
+      .map((a) =>
+        a.texto
+          .split('\n')
+          .map((linha, i) => (linha ? (i === 0 ? `- ${linha}` : `  ${linha}`) : ''))
+          .join('\n')
+      )
+      .join('\n\n')
+    return projeto ? `${projeto.toUpperCase()}\n${corpo}` : corpo
+  })
+
+  // A marca vai em todas as selecionadas, inclusive nas sem texto: elas foram consideradas
+  // nesta rodada, e reaparecer como "ainda não saiu em nota" faria o pessoal gerar de novo.
+  for (const a of itens) {
+    await prisma.$executeRaw`
+      INSERT INTO solicitacao_nota_gerada (atendimento_id, gerada_em, usuario_id)
+      VALUES (${a.id}, NOW(), ${usuarioId || null})
+      ON DUPLICATE KEY UPDATE gerada_em = NOW(), usuario_id = VALUES(usuario_id)
+    `
+    await gravarLog(a.id, usuarioId, observacaoLog)
+  }
+
+  return { total: itens.length, texto: comTexto.length ? [...cabecalho, blocos.join('\n\n')].join('\n') : '' }
+}
+
 export async function solicitacoesRoutes(app: FastifyInstance) {
   // ─────────────────────────────── Leitura ───────────────────────────────
 
@@ -376,75 +455,9 @@ export async function solicitacoesRoutes(app: FastifyInstance) {
     if (!lista.length) return reply.status(400).send({ error: 'Selecione ao menos uma solicitação.' })
 
     const usuarioId = Number((request.user as any)?.id || 0)
-    const itens = await prisma.atendimento.findMany({
-      where: { id: { in: lista } },
-      select: { id: true, observacoes: true, solucao: true, projeto: { select: { nome: true } } },
-      orderBy: { dataFechamento: 'asc' },
-    })
-    if (!itens.length) return reply.status(404).send({ error: 'Nenhuma das solicitações foi encontrada.' })
-
-    // O que o pessoal digita vem cheio de linha em branco, espaço no fim e indentação solta.
-    // Limpa cada linha e derruba sequências de linhas vazias, senão a lista sai esparramada.
-    const limpar = (texto: string) =>
-      texto
-        .split('\n')
-        .map((linha) => linha.trim())
-        .join('\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim()
-
-    // Duas solicitações do mesmo pedido (cliente diferente, mesmo texto) viram uma linha só.
-    const vistos = new Map<string, { projeto: string | null; texto: string }>()
-    for (const a of itens) {
-      const texto = limpar(a.observacoes ?? '')
-      if (!texto) continue
-      const chave = texto.toLowerCase()
-      if (!vistos.has(chave)) vistos.set(chave, { projeto: a.projeto?.nome ?? null, texto })
-    }
-    const comTexto = [...vistos.values()]
-
-    const cabecalho = [
-      `NOTAS DE ATUALIZAÇÃO — ${new Date().toLocaleDateString('pt-BR')}`,
-      `${itens.length} ${itens.length === 1 ? 'solicitação' : 'solicitações'}` +
-        (comTexto.length !== itens.length ? ` · ${comTexto.length} descrição(ões) distinta(s)` : ''),
-      '',
-    ]
-
-    // Sem número de item nem número do ticket: a nota vai pro cliente, e id interno não diz nada
-    // pra ele. Agrupa por projeto (na ordem em que apareceram) pra não repetir o nome do projeto
-    // linha a linha.
-    const porProjeto = new Map<string, typeof comTexto>()
-    for (const a of comTexto) {
-      const chave = a.projeto ?? ''
-      const grupo = porProjeto.get(chave)
-      if (grupo) grupo.push(a)
-      else porProjeto.set(chave, [a])
-    }
-
-    const blocos = [...porProjeto.entries()].map(([projeto, itensDoProjeto]) => {
-      const corpo = itensDoProjeto
-        .map((a) =>
-          a.texto
-            .split('\n')
-            .map((linha, i) => (linha ? (i === 0 ? `- ${linha}` : `  ${linha}`) : ''))
-            .join('\n')
-        )
-        .join('\n\n')
-      return projeto ? `${projeto.toUpperCase()}\n${corpo}` : corpo
-    })
-
-    // A marca vai em todas as selecionadas, inclusive nas sem texto: elas foram consideradas
-    // nesta rodada, e reaparecer como "ainda não saiu em nota" faria o pessoal gerar de novo.
-    for (const a of itens) {
-      await prisma.$executeRaw`
-        INSERT INTO solicitacao_nota_gerada (atendimento_id, gerada_em, usuario_id)
-        VALUES (${a.id}, NOW(), ${usuarioId || null})
-        ON DUPLICATE KEY UPDATE gerada_em = NOW(), usuario_id = VALUES(usuario_id)
-      `
-      await gravarLog(a.id, usuarioId, 'Incluída na nota de atualização')
-    }
-
-    return { total: itens.length, texto: comTexto.length ? [...cabecalho, blocos.join('\n\n')].join('\n') : '' }
+    const r = await gerarNotaAtualizacao(lista, usuarioId)
+    if (!r) return reply.status(404).send({ error: 'Nenhuma das solicitações foi encontrada.' })
+    return r
   })
 
   // DELETE /solicitacoes/:id/nota-atualizacao — desfaz a marca (gerou por engano)

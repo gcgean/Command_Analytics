@@ -1883,6 +1883,9 @@ export interface ComissaoAvulsa {
 export interface ChaveApi {
   id: number
   nome: string
+  escopo: 'agenda' | 'solicitacoes'
+  usuarioId: number | null
+  usuarioNome: string | null
   ativo: boolean
   criadoEm: string | null
   ultimoUsoEm: string | null

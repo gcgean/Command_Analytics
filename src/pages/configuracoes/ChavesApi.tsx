@@ -6,7 +6,13 @@ import { Button } from '../../components/ui/Button'
 import { useToast } from '../../components/ui/Toast'
 import { api } from '../../services/api'
 import { usePermissions } from '../../contexts/PermissionsContext'
-import type { ChaveApi } from '../../types'
+import { SearchableSelect } from '../../components/ui/SearchableSelect'
+import type { ChaveApi, Usuario } from '../../types'
+
+const NOME_ESCOPO: Record<ChaveApi['escopo'], string> = {
+  agenda: 'Agenda',
+  solicitacoes: 'Solicitações',
+}
 
 /**
  * Chaves de API das aplicações externas.
@@ -31,6 +37,9 @@ export function ChavesApi() {
   const [chaves, setChaves] = useState<ChaveApi[]>([])
   const [carregando, setCarregando] = useState(true)
   const [nome, setNome] = useState('')
+  const [escopo, setEscopo] = useState<ChaveApi['escopo']>('agenda')
+  const [usuarioId, setUsuarioId] = useState('')
+  const [usuarios, setUsuarios] = useState<Usuario[]>([])
   const [criando, setCriando] = useState(false)
   const [tokenNovo, setTokenNovo] = useState<{ nome: string; token: string } | null>(null)
 
@@ -47,17 +56,29 @@ export function ChavesApi() {
 
   useEffect(() => { if (podeVer) void carregar() }, [podeVer])
 
+  // Só a chave de solicitações precisa de dono — carrega a lista quando esse tipo é escolhido.
+  useEffect(() => {
+    if (escopo !== 'solicitacoes' || usuarios.length) return
+    api.getUsuarios().then(setUsuarios).catch(() => setUsuarios([]))
+  }, [escopo, usuarios.length])
+
   async function criar() {
     const limpo = nome.trim()
     if (!limpo) {
       toast.error('Dê um nome à chave — é por ele que se sabe o que revogar depois.')
       return
     }
+    if (escopo === 'solicitacoes' && !usuarioId) {
+      toast.error('Escolha em nome de quem a chave vai gerar as notas.')
+      return
+    }
     setCriando(true)
     try {
-      const r = await api.criarChaveApi(limpo)
+      const r = await api.criarChaveApi(limpo, escopo,
+        escopo === 'solicitacoes' ? Number(usuarioId) : null)
       setTokenNovo({ nome: limpo, token: r.token })
       setNome('')
+      setUsuarioId('')
       await carregar()
     } catch (e: any) {
       toast.error(e?.message || 'Não foi possível criar a chave.')
@@ -68,7 +89,7 @@ export function ChavesApi() {
 
   async function revogar(c: ChaveApi) {
     if (!confirm(
-      `Revogar a chave "${c.nome}"?\n\nA aplicação que usa esse token para de agendar na hora.`
+      `Revogar a chave "${c.nome}"?\n\nA aplicação que usa esse token perde o acesso na hora.`
     )) return
     try {
       await api.revogarChaveApi(c.id)
@@ -105,7 +126,7 @@ export function ChavesApi() {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Chaves de API</h1>
           <p className="text-sm text-slate-500">
-            Credenciais das aplicações externas que agendam pelo sistema.
+            Credenciais das aplicações externas que agendam ou geram notas de atualização pelo sistema.
           </p>
         </div>
       </div>
@@ -141,8 +162,22 @@ export function ChavesApi() {
         <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1">Nova chave</h3>
         <p className="text-xs text-slate-500 mb-3">
           Uma chave por aplicação. Assim dá para cortar o acesso de uma sem derrubar as outras.
+          A chave só abre a integração do tipo escolhido. Nas de Solicitações, as notas geradas
+          ficam no histórico em nome do usuário dono.
         </p>
         <div className="flex flex-wrap gap-2">
+          <select className="input-field w-44" value={escopo}
+            onChange={(e) => setEscopo(e.target.value as ChaveApi['escopo'])}>
+            <option value="agenda">Agenda</option>
+            <option value="solicitacoes">Solicitações</option>
+          </select>
+          {escopo === 'solicitacoes' && (
+            <div className="w-64">
+              <SearchableSelect value={usuarioId} onChange={setUsuarioId}
+                placeholder="Usuário dono da chave" searchPlaceholder="Buscar usuário..."
+                options={usuarios.map((u) => ({ value: String(u.id), label: u.nome || u.nomeUsu || `#${u.id}` }))} />
+            </div>
+          )}
           <input
             className="input-field flex-1 min-w-[16rem]"
             placeholder="Nome da aplicação (ex.: Site de agendamento)"
@@ -171,7 +206,7 @@ export function ChavesApi() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-700">
-                  {['Aplicação', 'Situação', 'Criada em', 'Último uso', 'Chamadas', ''].map((h) => (
+                  {['Aplicação', 'Tipo', 'Situação', 'Criada em', 'Último uso', 'Chamadas', ''].map((h) => (
                     <th key={h} className="table-header text-left">{h}</th>
                   ))}
                 </tr>
@@ -180,6 +215,10 @@ export function ChavesApi() {
                 {chaves.map((c) => (
                   <tr key={c.id} className={clsx('table-row', !c.ativo && 'opacity-60')}>
                     <td className="table-cell font-medium text-slate-900 dark:text-slate-100">{c.nome}</td>
+                    <td className="table-cell text-slate-500">
+                      {NOME_ESCOPO[c.escopo] ?? c.escopo}
+                      {c.usuarioNome && <span className="block text-[11px]">em nome de {c.usuarioNome}</span>}
+                    </td>
                     <td className="table-cell">
                       <span className={clsx('badge', c.ativo
                         ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
@@ -212,8 +251,8 @@ export function ChavesApi() {
         </h3>
         <p className="text-xs text-slate-500 mb-3">
           O token vai no cabeçalho <code className="text-slate-700 dark:text-slate-300">X-API-Key</code> de
-          toda chamada. O caminho é sempre o mesmo: pedir os procedimentos, pedir os horários
-          livres e mandar agendar.
+          toda chamada. Na agenda, o caminho é sempre o mesmo: pedir os procedimentos, pedir os
+          horários livres e mandar agendar.
         </p>
         <div className="rounded-xl bg-slate-900 text-slate-100 p-3 overflow-x-auto">
           <pre className="text-[11px] leading-relaxed">{`GET  /api/integracao/agenda/procedimentos
@@ -225,6 +264,17 @@ POST /api/integracao/agenda/agendamentos
        "descricao": "Treinamento de PDV" }
 GET  /api/integracao/agenda/agendamentos/:id
 DEL  /api/integracao/agenda/agendamentos/:id`}</pre>
+        </div>
+        <p className="text-xs text-slate-500 mt-3 mb-2">
+          Nas chaves de Solicitações: listar o que ainda não saiu em nota e gerar a nota das
+          escolhidas, que ficam marcadas como na tela.
+        </p>
+        <div className="rounded-xl bg-slate-900 text-slate-100 p-3 overflow-x-auto">
+          <pre className="text-[11px] leading-relaxed">{`GET  /api/integracao/solicitacoes?status=finalizadas,aguardando_testes,em_testes
+     &projetoId=3,5&dataInicio=2026-12-01&dataFim=2026-12-15
+     (semNota=false traz também as que já saíram em nota)
+POST /api/integracao/solicitacoes/notas-atualizacao
+     { "ids": [258951, 256956] }   → { "total": 2, "texto": "NOTAS DE ATUALIZAÇÃO — ..." }`}</pre>
         </div>
         <p className="text-xs text-slate-500 mt-3">
           O horário é conferido de novo na hora de gravar: se alguém ocupar a vaga entre a

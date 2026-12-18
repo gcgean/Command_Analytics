@@ -5,7 +5,7 @@ import { getUserPermissions } from './grupos'
 import { registrarAuditoria } from '../utils/auditoria'
 import { calcularSlots, MIN_DURACAO_PROCEDIMENTO } from '../utils/agendaSlots'
 import {
-  autenticarChave, criarChave, dentroDoLimite, listarChaves, revogarChave,
+  autenticarChave, criarChave, dentroDoLimite, listarChaves, revogarChave, tokenDaRequisicao,
   type ChaveAutenticada,
 } from '../utils/apiChaves'
 import {
@@ -39,13 +39,7 @@ interface RequisicaoComChave extends FastifyRequest {
 }
 
 async function exigirChave(request: RequisicaoComChave, reply: FastifyReply) {
-  const cabecalho = request.headers['x-api-key']
-  const auth = String(request.headers.authorization ?? '')
-  const token = String(
-    (Array.isArray(cabecalho) ? cabecalho[0] : cabecalho)
-    ?? (auth.toLowerCase().startsWith('bearer ') ? auth.slice(7) : ''))
-
-  const chave = await autenticarChave(token)
+  const chave = await autenticarChave(tokenDaRequisicao(request.headers), 'agenda')
   if (!chave) {
     return reply.status(401).send({ error: 'Chave de API ausente ou inválida.' })
   }
@@ -346,10 +340,10 @@ export async function chavesApiRoutes(app: FastifyInstance) {
   app.get('/', { schema: { tags: ['Integração'] } }, async () => listarChaves())
 
   app.post('/', { schema: { tags: ['Integração'] } }, async (request, reply) => {
-    const { nome } = request.body as { nome?: string }
+    const { nome, escopo, usuarioId } = request.body as { nome?: string; escopo?: string; usuarioId?: number }
     try {
       const r = await criarChave(
-        String(nome ?? ''), Number((request.user as any)?.id || 0) || null)
+        String(nome ?? ''), Number((request.user as any)?.id || 0) || null, { escopo, usuarioId })
       // O token aparece uma vez só. Quem não guardar agora gera outra chave.
       return reply.status(201).send(r)
     } catch (e: any) {

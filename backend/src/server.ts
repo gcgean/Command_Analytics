@@ -82,6 +82,7 @@ import { initDemandaPublica } from './utils/demandaPublica'
 import { ensureConfiguracaoEmail } from './utils/email'
 import { publicoRoutes } from './routes/publico'
 import { integracaoAgendaRoutes, chavesApiRoutes } from './routes/integracaoAgenda'
+import { integracaoSolicitacoesRoutes } from './routes/integracaoSolicitacoes'
 import { initApiChaves } from './utils/apiChaves'
 import { initAgendaExcecoes } from './utils/agendaExcecoes'
 import { initMetaExcluido } from './utils/metaExcluido'
@@ -226,6 +227,7 @@ app.register(async (api) => {
   api.register(agendaRoutes,       { prefix: '/agenda' })
   // Porta para aplicações externas: chave de API própria, sem sessão de usuário.
   api.register(integracaoAgendaRoutes, { prefix: '/integracao/agenda' })
+  api.register(integracaoSolicitacoesRoutes, { prefix: '/integracao/solicitacoes' })
   api.register(chavesApiRoutes,    { prefix: '/integracao/chaves' })
   api.register(planosRoutes,       { prefix: '/planos' })
   api.register(pipelineRoutes,     { prefix: '/pipeline' })

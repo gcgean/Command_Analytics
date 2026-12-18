@@ -12,9 +12,19 @@ import { prisma } from '../database/client'
  * novo", e isso é de propósito: um vazamento do banco não entrega acesso a quem o ler.
  */
 
+/**
+ * O que cada chave abre. Uma chave nunca serve para mais de uma integração: quem tem a chave
+ * do site de agendamento não lê solicitações, e vice-versa.
+ */
+export const ESCOPOS_CHAVE = ['agenda', 'solicitacoes'] as const
+export type EscopoChave = typeof ESCOPOS_CHAVE[number]
+
 export interface ChaveApi {
   id: number
   nome: string
+  escopo: EscopoChave
+  usuarioId: number | null
+  usuarioNome: string | null
   ativo: boolean
   criadoEm: string | null
   ultimoUsoEm: string | null
@@ -22,6 +32,19 @@ export interface ChaveApi {
 }
 
 const hash = (token: string) => createHash('sha256').update(token.trim()).digest('hex')
+
+async function garantirColuna(coluna: string, definicao: string): Promise<void> {
+  const [r] = await prisma.$queryRawUnsafe<Array<{ total: number }>>(`
+    SELECT COUNT(*) AS total FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'api_chave' AND COLUMN_NAME = ?`, coluna)
+  if (Number(r?.total ?? 0)) return
+  try {
+    await prisma.$executeRawUnsafe(`ALTER TABLE api_chave ADD COLUMN ${coluna} ${definicao}`)
+  } catch (e: any) {
+    // Dois processos subindo juntos podem tentar criar a mesma coluna.
+    if (!String(e?.message ?? e).includes('Duplicate column name')) throw e
+  }
+}
 
 export async function initApiChaves(): Promise<void> {
   await prisma.$executeRawUnsafe(`
@@ -37,29 +60,46 @@ export async function initApiChaves(): Promise<void> {
       UNIQUE KEY uq_api_chave_token (token_hash)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `)
+  // As chaves anteriores ao escopo eram todas da agenda — o DEFAULT as mantém assim.
+  await garantirColuna('escopo', `VARCHAR(30) NOT NULL DEFAULT 'agenda'`)
+  // Em nome de quem a integração age: é esse usuário que aparece no histórico do que ela grava.
+  await garantirColuna('usuario_id', 'INT NULL')
 }
 
 /** Gera a chave e devolve o token em claro — a única vez em que ele existe fora do cliente. */
 export async function criarChave(
   nome: string, criadoPor?: number | null,
+  opcoes: { escopo?: string; usuarioId?: number | null } = {},
 ): Promise<{ id: number; token: string }> {
   const limpo = String(nome ?? '').trim().slice(0, 120)
   if (!limpo) throw new Error('Dê um nome à chave — é por ele que se sabe o que revogar.')
+  const escopo = (opcoes.escopo ?? 'agenda') as EscopoChave
+  if (!ESCOPOS_CHAVE.includes(escopo)) throw new Error('Tipo de chave inválido.')
+  const usuarioId = Number(opcoes.usuarioId) || null
+  if (escopo === 'solicitacoes' && !usuarioId) {
+    throw new Error('Escolha o usuário em nome de quem a chave vai gerar as notas.')
+  }
   const token = `ca_${randomBytes(24).toString('hex')}`
   await prisma.$executeRawUnsafe(
-    `INSERT INTO api_chave (nome, token_hash, criado_por) VALUES (?,?,?)`,
-    limpo, hash(token), criadoPor ?? null)
+    `INSERT INTO api_chave (nome, token_hash, criado_por, escopo, usuario_id) VALUES (?,?,?,?,?)`,
+    limpo, hash(token), criadoPor ?? null, escopo, usuarioId)
   const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT LAST_INSERT_ID() AS id`)
   return { id: Number(r?.id ?? 0), token }
 }
 
 export async function listarChaves(): Promise<ChaveApi[]> {
   const linhas = await prisma.$queryRawUnsafe<any[]>(
-    `SELECT id, nome, ativo, criado_em, ultimo_uso_em, chamadas
-       FROM api_chave ORDER BY ativo DESC, nome`).catch(() => [])
+    `SELECT k.id, k.nome, k.escopo, k.usuario_id, k.ativo, k.criado_em, k.ultimo_uso_em, k.chamadas,
+            COALESCE(NULLIF(u.NOME_USUARIO_COMPLETO, ''), u.NOME_USU) AS usuario_nome
+       FROM api_chave k
+       LEFT JOIN usuario u ON u.COD_USU = k.usuario_id
+      ORDER BY k.ativo DESC, k.nome`).catch(() => [])
   return linhas.map((r) => ({
     id: Number(r.id),
     nome: String(r.nome ?? ''),
+    escopo: (r.escopo ?? 'agenda') as EscopoChave,
+    usuarioId: r.usuario_id ? Number(r.usuario_id) : null,
+    usuarioNome: r.usuario_nome ?? null,
     ativo: Number(r.ativo) === 1,
     criadoEm: r.criado_em ?? null,
     ultimoUsoEm: r.ultimo_uso_em ?? null,
@@ -72,23 +112,42 @@ export async function revogarChave(id: number): Promise<void> {
   await prisma.$executeRawUnsafe(`UPDATE api_chave SET ativo = 0 WHERE id = ?`, Number(id))
 }
 
-export interface ChaveAutenticada { id: number; nome: string }
+export interface ChaveAutenticada { id: number; nome: string; usuarioId: number | null }
 
 /**
- * Valida o token e marca o uso. Devolve `null` para chave inexistente, revogada ou ausente —
- * a rota responde 401 sem distinguir os casos, que é o que se deve a quem não tem acesso.
+ * Valida o token e marca o uso. Devolve `null` para chave inexistente, revogada, ausente ou de
+ * outro escopo — a rota responde 401 sem distinguir os casos, que é o que se deve a quem não
+ * tem acesso.
  */
-export async function autenticarChave(token: string | undefined): Promise<ChaveAutenticada | null> {
+export async function autenticarChave(
+  token: string | undefined, escopo: EscopoChave,
+): Promise<ChaveAutenticada | null> {
   const limpo = String(token ?? '').trim()
   if (!limpo) return null
   const [r] = await prisma.$queryRawUnsafe<any[]>(
-    `SELECT id, nome FROM api_chave WHERE token_hash = ? AND ativo = 1 LIMIT 1`,
-    hash(limpo)).catch(() => [])
+    `SELECT id, nome, usuario_id FROM api_chave
+      WHERE token_hash = ? AND ativo = 1 AND escopo = ? LIMIT 1`,
+    hash(limpo), escopo).catch(() => [])
   if (!r) return null
   prisma.$executeRawUnsafe(
     `UPDATE api_chave SET ultimo_uso_em = NOW(), chamadas = chamadas + 1 WHERE id = ?`,
     Number(r.id)).catch(() => {})
-  return { id: Number(r.id), nome: String(r.nome ?? '') }
+  return {
+    id: Number(r.id), nome: String(r.nome ?? ''),
+    usuarioId: r.usuario_id ? Number(r.usuario_id) : null,
+  }
+}
+
+/**
+ * Lê o token do cabeçalho X-API-Key ou de Authorization: Bearer — as duas formas que as
+ * integrações costumam mandar.
+ */
+export function tokenDaRequisicao(headers: Record<string, any>): string {
+  const cabecalho = headers['x-api-key']
+  const auth = String(headers.authorization ?? '')
+  return String(
+    (Array.isArray(cabecalho) ? cabecalho[0] : cabecalho)
+    ?? (auth.toLowerCase().startsWith('bearer ') ? auth.slice(7) : ''))
 }
 
 /**
