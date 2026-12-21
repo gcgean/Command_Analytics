@@ -116,6 +116,19 @@ function filtroStatusAceitos(statusLista: number[], faixa?: { gte?: Date; lt?: D
   return grupos
 }
 
+/** Banco "Server" em banco_dados_versoes — o que marca cada versão liberada. */
+const BANCO_SERVER = 1
+
+/** Última versão do banco Server, a mesma da tela Controle de Versões > Bancos de Dados. */
+async function ultimaVersaoServer(): Promise<{ versao: number; data: string } | null> {
+  // A data sai como texto: é um dia sem hora, e virar Date aqui poderia recuá-la pelo fuso.
+  const [v] = await prisma.$queryRawUnsafe<Array<{ versao: number; data: string }>>(
+    `SELECT versao, DATE_FORMAT(data, '%Y-%m-%d') AS data FROM banco_versoes
+      WHERE banco_id = ? AND data IS NOT NULL
+      ORDER BY data DESC, id DESC LIMIT 1`, BANCO_SERVER)
+  return v ? { versao: Number(v.versao), data: String(v.data) } : null
+}
+
 /** Motivo de a chave não poder gravar, ou null se pode. */
 async function bloqueioDeGravacao(chave: ChaveAutenticada): Promise<string | null> {
   if (!chave.podeLancar) return 'Esta chave não tem permissão para lançar ou mudar a etapa de solicitações.'
@@ -138,6 +151,8 @@ export async function integracaoSolicitacoesRoutes(app: FastifyInstance) {
    * ?status=finalizadas,aguardando_testes,em_testes  (padrão: os três)
    * &projetoId=3,5  &dataInicio=2026-12-01  &dataFim=2026-12-15
    * &semNota=false  (padrão: true — só as que ainda não saíram em nota)
+   * &desdeUltimaVersao=true  (começa no dia da última versão do banco Server; dataInicio, se
+   *                           vier, prevalece)
    */
   app.get('/', { schema: { tags: ['Integração'] } }, async (request, reply) => {
     const q = request.query as Record<string, string | undefined>
@@ -155,10 +170,19 @@ export async function integracaoSolicitacoesRoutes(app: FastifyInstance) {
     if ((q.dataInicio && !ehData(q.dataInicio)) || (q.dataFim && !ehData(q.dataFim))) {
       return reply.status(400).send({ error: 'Datas no formato AAAA-MM-DD.' })
     }
+    let dataInicio = q.dataInicio || null
+    let versaoBanco: number | null = null
+    if (q.desdeUltimaVersao === 'true' && !dataInicio) {
+      const ultima = await ultimaVersaoServer()
+      // Sem versão não há de onde começar: devolver tudo seria responder outra pergunta.
+      if (!ultima) return reply.status(409).send({ error: 'Nenhuma versão do banco Server com data. Informe dataInicio.' })
+      dataInicio = ultima.data
+      versaoBanco = ultima.versao
+    }
     let faixa: { gte?: Date; lt?: Date } | undefined
-    if (q.dataInicio || q.dataFim) {
+    if (dataInicio || q.dataFim) {
       faixa = {}
-      if (q.dataInicio) faixa.gte = new Date(`${q.dataInicio}T00:00:00`)
+      if (dataInicio) faixa.gte = new Date(`${dataInicio}T00:00:00`)
       if (q.dataFim) {
         const fim = new Date(`${q.dataFim}T00:00:00`)
         fim.setDate(fim.getDate() + 1)
@@ -209,7 +233,7 @@ export async function integracaoSolicitacoesRoutes(app: FastifyInstance) {
         notaGeradaEm: notaPorId.get(a.id) ?? null,
       }))
 
-    return { total: data.length, data }
+    return { total: data.length, periodo: { dataInicio, dataFim: q.dataFim || null, versaoBanco }, data }
   })
 
   /** Projetos ativos — os ids que o lançamento aceita em projetoId. */

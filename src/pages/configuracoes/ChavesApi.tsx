@@ -286,6 +286,7 @@ DEL  /api/integracao/agenda/agendamentos/:id`}</pre>
           <pre className="text-[11px] leading-relaxed">{`GET  /api/integracao/solicitacoes?status=finalizadas,aguardando_testes,em_testes
      &projetoId=3,5&dataInicio=2026-12-01&dataFim=2026-12-15
      (semNota=false traz também as que já saíram em nota)
+     (desdeUltimaVersao=true, no lugar de dataInicio, começa na data da última versão do banco)
 POST /api/integracao/solicitacoes/notas-atualizacao
      { "ids": [258951, 256956] }   → { "total": 2, "texto": "NOTAS DE ATUALIZAÇÃO — ..." }`}</pre>
         </div>
