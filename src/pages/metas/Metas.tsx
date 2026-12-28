@@ -8,12 +8,14 @@ import {
 import {
   TrendingUp, TrendingDown, Users, Target, ChevronLeft,
   ChevronRight, Zap, Award, AlertTriangle, CheckCircle2,
-  Building2, Loader2, RefreshCw, Save, Plus, Settings2, Layers3, Pencil, CreditCard, Lightbulb,
+  Building2, Loader2, RefreshCw, Save, Plus, Settings2, Layers3, Pencil, CreditCard, Lightbulb, Radio,
 } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { api } from '../../services/api'
 import { useToast } from '../../components/ui/Toast'
+import { usePermissions } from '../../contexts/PermissionsContext'
 import clsx from 'clsx'
-import type { Departamento, MetaCadastroItem, TipoMetaCadastro, Usuario } from '../../types'
+import type { CanalCrm, Departamento, MetaCadastroItem, TipoMetaCadastro, Usuario } from '../../types'
 
 // ── tipos ──────────────────────────────────────────────────────────
 interface Resumo {
@@ -170,6 +172,111 @@ function ChartTooltip({ active, payload, label }: any) {
 }
 
 // ── componente principal ───────────────────────────────────────────
+/**
+ * Receita do mês por canal de aquisição, segundo os negócios ganhos no CRM. É outra régua que a
+ * do "Realizado" (mensalidades, upgrades e PayCore): o valor aqui é o do negócio no CRM, por isso
+ * o card diz a fonte e não soma nada à meta.
+ */
+function ReceitaPorCanalCard({ ano, mes }: { ano: number; mes: number }) {
+  const { can } = usePermissions()
+  const [canais, setCanais] = useState<CanalCrm[] | null>(null)
+  const [erro, setErro] = useState(false)
+
+  useEffect(() => {
+    const mm = String(mes).padStart(2, '0')
+    const ultimo = new Date(ano, mes, 0).getDate()
+    let vivo = true
+    setCanais(null); setErro(false)
+    api.getCanaisCrm({ inicio: `${ano}-${mm}-01`, fim: `${ano}-${mm}-${ultimo}` })
+      // Só quem trouxe venda: canal com negócio aberto ou perdido não é receita.
+      .then((l) => { if (vivo) setCanais(l.filter((c) => c.ganhos > 0 && c.faturamento > 0)) })
+      .catch(() => { if (vivo) setErro(true) })
+    return () => { vivo = false }
+  }, [ano, mes])
+
+  const total = (canais ?? []).reduce((s, c) => s + c.faturamento, 0)
+  const ganhos = (canais ?? []).reduce((s, c) => s + c.ganhos, 0)
+  const ehIndicacao = (c: CanalCrm) =>
+    c.canal.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().startsWith('indica')
+  const indicacoes = (canais ?? []).filter(ehIndicacao)
+  const totalIndicacoes = indicacoes.reduce((s, c) => s + c.faturamento, 0)
+  const maior = Math.max(1, ...(canais ?? []).map((c) => c.faturamento))
+  const pct = (v: number) => (total ? (v / total) * 100 : 0)
+
+  return (
+    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-5">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-2">
+            <Radio className="w-4 h-4 text-cyan-400" /> Receita por canal de aquisição
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Fonte: negócios ganhos no CRM no mês. Não entra na conta da meta.
+          </p>
+        </div>
+        {can('crm-integracao') && (
+          <Link to="/comercial/crm" className="text-xs text-blue-500 hover:underline whitespace-nowrap">
+            Ver no CRM
+          </Link>
+        )}
+      </div>
+
+      {erro ? (
+        <p className="text-sm text-slate-500 py-6 text-center">Não foi possível carregar os canais do CRM.</p>
+      ) : canais === null ? (
+        <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-slate-400" /></div>
+      ) : canais.length === 0 ? (
+        <p className="text-sm text-slate-500 py-6 text-center">Nenhum negócio ganho no CRM neste mês.</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-5">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-900/50 p-3">
+              <p className="text-xs text-slate-500">Total por canais</p>
+              <p className="text-xl font-black text-slate-900 dark:text-slate-100">{brl(total)}</p>
+              <p className="text-xs text-slate-500">{ganhos} negócio(s) ganho(s)</p>
+            </div>
+            <div className="rounded-xl bg-emerald-500/10 p-3">
+              <p className="text-xs text-slate-500">Indicações</p>
+              <p className="text-xl font-black text-emerald-500">{brl(totalIndicacoes)}</p>
+              <p className="text-xs text-slate-500">
+                {pct(totalIndicacoes).toFixed(0)}% do total · {indicacoes.reduce((s, c) => s + c.ganhos, 0)} ganho(s)
+              </p>
+            </div>
+            <div className="rounded-xl bg-blue-500/10 p-3 col-span-2 lg:col-span-1">
+              <p className="text-xs text-slate-500">Canal que mais trouxe</p>
+              <p className="text-xl font-black text-blue-500 truncate" title={canais[0].canal}>{canais[0].canal}</p>
+              <p className="text-xs text-slate-500">{brl(canais[0].faturamento)} · {pct(canais[0].faturamento).toFixed(0)}% do total</p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {canais.map((c) => (
+              <div key={c.canal}>
+                <div className="flex items-baseline justify-between gap-3 text-sm mb-1">
+                  <span className="text-slate-700 dark:text-slate-300 truncate">
+                    {c.canal}
+                    <span className="text-xs text-slate-400 ml-2">{c.ganhos} ganho(s)</span>
+                  </span>
+                  <span className="whitespace-nowrap">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">{brl(c.faturamento)}</span>
+                    <span className="text-xs text-slate-400 ml-2 inline-block w-10 text-right">{pct(c.faturamento).toFixed(0)}%</span>
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
+                  <div
+                    className={clsx('h-full rounded-full', ehIndicacao(c) ? 'bg-emerald-500' : 'bg-blue-500')}
+                    style={{ width: `${(c.faturamento / maior) * 100}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 function BoletimComercialTab() {
   const { toast } = useToast()
   const now = new Date()
@@ -506,6 +613,8 @@ function BoletimComercialTab() {
           <p className="text-xs text-slate-500 mt-0.5">nova − perdida</p>
         </div>
       </div>
+
+      <ReceitaPorCanalCard ano={ano} mes={mes} />
 
       {/* ── Tendência em Linha (12 meses) ────────────────────────── */}
       <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-5">
