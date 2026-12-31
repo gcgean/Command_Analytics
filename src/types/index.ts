@@ -1929,6 +1929,8 @@ export interface ComposicaoBaseComissao {
   mensalidadeNova: number
   upgrades: number
   paycore: number
+  /** Implantação cobrada pelo PayCore e já paga. Ausente enquanto o backend não for atualizado. */
+  paycoreImplantacao?: number
 }
 
 export interface LinhaComissao {
@@ -2047,6 +2049,10 @@ export interface MeuDesempenhoComissao {
     assinaturas: Array<{
       cliente: string; produto: string | null; plano: string | null
       periodicidade: string | null; servidor: string | null; valor: number; data: string | null
+    }>
+    /** Ausente enquanto o backend não for atualizado. */
+    implantacoesPaycore?: Array<{
+      cliente: string; produto: string | null; servidor: string | null; valor: number; data: string | null
     }>
   }
   /** Posição no mês, sem expor o número dos colegas. */

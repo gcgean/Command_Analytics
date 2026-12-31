@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { prisma } from '../database/client'
 import { authMiddleware } from '../middleware/auth'
-import { listarPlanos, apurar, fechar, reabrir, nomesCrmDoVendedor } from '../utils/comissoes'
+import { listarPlanos, apurar, fechar, reabrir, nomesCrmDoVendedor, implantacoesPaycore } from '../utils/comissoes'
 import { getUserPermissions } from './grupos'
 import { listarRegrasCanal, faturamentoPorCanal } from '../utils/comissaoCanal'
 import { listarAvulsas, normalizarTipo } from '../utils/comissaoAvulsa'
@@ -532,6 +532,10 @@ export async function comissoesRoutes(app: FastifyInstance) {
       eu, `${comp}-01`, fimDoMes,
     ).catch(() => [] as any[]) : []
 
+    // A mesma função da apuração: a lista sempre explica o valor que entrou na base.
+    const implantacoesPay = minha
+      ? await implantacoesPaycore(`${comp}-01`, fimDoMes, minha.escopoProduto, eu) : []
+
     const dataTexto = (v: any) => (v ? String(v).slice(0, 10) : null)
 
     // Para o gestor poder trocar de pessoa sem sair da tela.
@@ -590,6 +594,7 @@ export async function comissoesRoutes(app: FastifyInstance) {
           valor: Number(a4.valor ?? 0),
           data: dataTexto(a4.data),
         })),
+        implantacoesPaycore: implantacoesPay.map((i) => ({ ...i, cliente: i.cliente ?? '—' })),
       },
       historico,
     }

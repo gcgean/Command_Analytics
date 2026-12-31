@@ -629,6 +629,7 @@ export function RemuneracaoComercial() {
                           ['Mensalidade nova', l.composicao.mensalidadeNova],
                           ['Upgrades', l.composicao.upgrades],
                           ['PayCore', l.composicao.paycore],
+                          ['Implantação PayCore', l.composicao.paycoreImplantacao ?? 0],
                           ['Avulsos', l.composicao.avulsos],
                         ] as const).filter(([, v]) => v > 0).map(([rotulo, v]) => (
                           <span key={rotulo} className="text-slate-500">

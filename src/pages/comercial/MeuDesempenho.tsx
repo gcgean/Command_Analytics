@@ -71,6 +71,7 @@ export function MeuDesempenho() {
   }, [competencia])
 
   const v = dados?.vendedor ?? null
+  const implantacoesPaycore = dados?.detalhe?.implantacoesPaycore ?? []
   // O que a pessoa recebe fora da escada: bônus e a comissão já lançada dos upgrades.
   const somaBonus = (v?.bonusMeta?.valor ?? 0) + (v?.bonusTreinamento?.valor ?? 0)
     + (v?.comissaoUpgrades?.valor ?? 0) + (v?.comissaoCertificado?.comissao ?? 0)
@@ -546,6 +547,7 @@ export function MeuDesempenho() {
                 ['Mensalidade nova', v.composicao.mensalidadeNova],
                 ['Upgrades', v.composicao.upgrades],
                 ['PayCore', v.composicao.paycore],
+                ['Implantação PayCore', v.composicao.paycoreImplantacao ?? 0],
                 ['Avulsos', v.composicao.avulsos],
               ] as const).filter(([, n]) => n > 0).map(([r, n]) => (
                 <span key={r} className="text-slate-500">
@@ -640,7 +642,8 @@ export function MeuDesempenho() {
 
           {/* ── O que entrou na base, item a item ───────────────────── */}
           {v.usaMetaValor && !v.baseEmpresa && (dados.detalhe.implantacoes.length > 0 || dados.detalhe.clientesNovos.length > 0
-            || dados.detalhe.upgrades.length > 0 || dados.detalhe.assinaturas.length > 0) && (
+            || dados.detalhe.upgrades.length > 0 || dados.detalhe.assinaturas.length > 0
+            || implantacoesPaycore.length > 0) && (
             <div className="space-y-5">
               <h2 className="text-sm font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
                 O que entrou na sua meta neste mês
@@ -788,6 +791,42 @@ export function MeuDesempenho() {
                 </Card>
               )}
 
+              {implantacoesPaycore.length > 0 && (
+                <Card padding="none">
+                  <div className="p-4 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                      Implantações pagas no PayCore ({implantacoesPaycore.length})
+                    </h3>
+                    <span className="text-xs text-slate-500">{brl(v.composicao.paycoreImplantacao ?? 0)} na base</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm min-w-[560px]">
+                      <thead className="bg-slate-50 dark:bg-slate-900/50">
+                        <tr className="text-left text-slate-600 dark:text-slate-400">
+                          <th className="px-4 py-2 font-medium">Cliente</th>
+                          <th className="px-3 py-2 font-medium">Produto</th>
+                          <th className="px-3 py-2 font-medium text-right">Implantação</th>
+                          <th className="px-4 py-2 font-medium text-center">Pago em</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {implantacoesPaycore.map((p, i) => (
+                          <tr key={i} className="border-t border-slate-200 dark:border-slate-700">
+                            <td className="px-4 py-2 text-slate-800 dark:text-slate-200">
+                              {p.cliente}
+                              {p.servidor && <span className="block text-[10px] text-slate-400">{p.servidor}</span>}
+                            </td>
+                            <td className="px-3 py-2 text-slate-600 dark:text-slate-300">{p.produto ?? '—'}</td>
+                            <td className="px-3 py-2 text-right text-emerald-600 dark:text-emerald-400 font-medium">{brl(p.valor)}</td>
+                            <td className="px-4 py-2 text-center text-slate-500 text-xs whitespace-nowrap">{dataBR(p.data)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </Card>
+              )}
+
               {dados.detalhe.assinaturas.length > 0 && (
                 <Card padding="none">
                   <div className="p-4 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-baseline justify-between gap-2">
@@ -841,10 +880,10 @@ export function MeuDesempenho() {
           )}
 
           <p className="text-[11px] text-slate-400">
-            {v.baseEmpresa ? 'O resultado da empresa soma implantação e migração, mensalidade dos clientes novos, upgrades e assinaturas do PayCore do escopo escolhido. ' : ''}
+            {v.baseEmpresa ? 'O resultado da empresa soma implantação e migração, mensalidade dos clientes novos, upgrades, assinaturas e implantações pagas do PayCore do escopo escolhido. ' : ''}
             Entram na sua meta: implantação e migração dos processos em que você é o vendedor, a
-            mensalidade dos clientes novos atribuídos a você, seus upgrades e as assinaturas do
-            PayCore no seu nome. Valores do mês em aberto podem mudar até o fechamento.
+            mensalidade dos clientes novos atribuídos a você, seus upgrades e as assinaturas e
+            implantações pagas do PayCore no seu nome. Valores do mês em aberto podem mudar até o fechamento.
           </p>
         </>
       )}

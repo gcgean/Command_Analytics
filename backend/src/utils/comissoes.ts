@@ -271,6 +271,57 @@ function mesesDesde(admissao: string | Date | null, competencia: string): number
   return (ano - d.getFullYear()) * 12 + (mes - 1 - d.getMonth())
 }
 
+export interface ImplantacaoPaycore {
+  cliente: string | null
+  produto: string | null
+  servidor: string | null
+  valor: number
+  data: string | null
+}
+
+/**
+ * Antes desta competência a implantação do PayCore não contava na base, e esses meses já podem
+ * ter sido pagos à equipe: o corte evita que a apuração deles mude depois.
+ */
+const INICIO_IMPLANTACAO_PAYCORE = '2026-12-01'
+
+/**
+ * Implantações cobradas pelo PayCore e pagas no período.
+ *
+ * Quem vende pelo PayCore não passa pelo processo comercial da nossa base, e a assinatura de lá
+ * só traz a mensalidade: a implantação vem como cobrança manual, reconhecida pela descrição.
+ * Só conta o que foi pago, na data do pagamento — a mesma venda pode ter cobrança refeita, e a
+ * antiga fica vencida. O horário vem em UTC; sem as três horas, o que é pago à noite no último
+ * dia cairia no mês seguinte.
+ */
+export async function implantacoesPaycore(
+  inicio: string, fim: string, escopo: string, vendedorId: number | null,
+): Promise<ImplantacaoPaycore[]> {
+  const desde = inicio > INICIO_IMPLANTACAO_PAYCORE ? inicio : INICIO_IMPLANTACAO_PAYCORE
+  if (fim < desde) return []
+  const filtroServidor = escopo === 'command'
+    ? "AND COALESCE(s.nome, '') NOT LIKE '%cilos%'"
+    : escopo === 'cilos' ? "AND COALESCE(s.nome, '') LIKE '%cilos%'" : ''
+  const linhas = await prisma.$queryRawUnsafe<any[]>(
+    `SELECT COALESCE(NULLIF(pc.razao_social, ''), co.cliente_nome) AS cliente,
+            co.app_nome AS produto, s.nome AS servidor, co.valor,
+            DATE_FORMAT(DATE_SUB(co.pago_em, INTERVAL 3 HOUR), '%Y-%m-%d') AS data
+       FROM paycore_cobranca co
+       LEFT JOIN paycore_cliente pc
+         ON pc.servidor_id = co.servidor_id AND pc.customer_id = co.customer_id
+       LEFT JOIN paycore_servidor s ON s.id = co.servidor_id
+      WHERE co.tipo = 'manual' AND co.status = 'paid' AND co.descricao LIKE '%implanta%'
+        AND DATE(DATE_SUB(co.pago_em, INTERVAL 3 HOUR)) BETWEEN ? AND ?
+        ${vendedorId === null ? '' : 'AND pc.vendedor_id = ?'} ${filtroServidor}
+      ORDER BY co.pago_em DESC`,
+    desde, fim, ...(vendedorId === null ? [] : [vendedorId]),
+  ).catch(() => [] as any[])
+  return linhas.map((l) => ({
+    cliente: l.cliente ?? null, produto: l.produto ?? null, servidor: l.servidor ?? null,
+    valor: Number(l.valor ?? 0), data: l.data ? String(l.data).slice(0, 10) : null,
+  }))
+}
+
 /** De onde veio cada parte da base — o vendedor precisa poder conferir a conta. */
 export interface ComposicaoBase {
   implantacao: number
@@ -280,6 +331,8 @@ export interface ComposicaoBase {
   mensalidadeNova: number
   upgrades: number
   paycore: number
+  /** Implantação cobrada pelo PayCore e já paga pelo cliente. */
+  paycoreImplantacao: number
   /**
    * Lançamentos avulsos que NÃO são prêmio — treinamento e pagamento feito pelo cliente.
    * Eles não são dinheiro no bolso: são produção, e por isso entram na base, movendo a
@@ -573,9 +626,12 @@ export async function apurar(
       usuarioId, inicio, fim,
     ).catch(() => [{ valor: 0 }])
 
+    const pPayImpl = implantacoesPaycore(inicio, fim, plano.escopoProduto, usuarioId)
+
     // As cinco consultas acima não dependem umas das outras. Em série eram cinco idas ao
     // banco por pessoa, e com dezessete pessoas a tela levava segundos para abrir.
-    const [[b], [mens], [upg], [pay]] = await Promise.all([pBase, pMens, pUpg, pPay])
+    const [[b], [mens], [upg], [pay], payImpl] =
+      await Promise.all([pBase, pMens, pUpg, pPay, pPayImpl])
 
     // Com escopo 'cilos' só o PayCore da Cilos conta: implantação, mensalidade e upgrades são
     // todos da operação Command.
@@ -593,12 +649,13 @@ export async function apurar(
       mensalidadeNova: soCilos ? 0 : Number(mens?.valor ?? 0),
       upgrades: soCilos ? 0 : Number(upg?.valor ?? 0),
       paycore: Number(pay?.valor ?? 0),
+      paycoreImplantacao: Number(payImpl.reduce((t, i) => t + i.valor, 0).toFixed(2)),
       // Lançado à mão, vale em qualquer escopo de produto: quem lança já sabe de onde veio.
       avulsos: Number(producaoAvulsa.reduce((t, a) => t + a.valor, 0).toFixed(2)),
     }
     let base = composicao.implantacao + composicao.migracao + composicao.mensalidadeVenda
       + composicao.mensalidadeNova + composicao.upgrades + composicao.paycore
-      + composicao.avulsos
+      + composicao.paycoreImplantacao + composicao.avulsos
 
     // No plano proporcional a pessoa não é medida pelo que ela mesma vendeu: o que vale é o
     // quanto a EMPRESA bateu da meta, no mesmo escopo de produto.
@@ -618,7 +675,9 @@ export async function apurar(
     const sistemasFechados = Number(b?.q ?? 0) + Number(mens?.q ?? 0)
     // Produção avulsa também é venda: sem isso ela entraria na base de alguém que, por não
     // ter processo lançado, fica fora da escada — e o valor sumiria da conta sem pagar nada.
+    // A implantação paga no PayCore é venda de sistema pelo mesmo motivo.
     const naEscada = proporcional || sistemasFechados > 0 || composicao.avulsos > 0
+      || composicao.paycoreImplantacao > 0
 
     const faixa = proporcional || !naEscada ? null : faixaDe(base, plano.faixas)
     const percentual = faixa?.percentual ?? 0
@@ -806,7 +865,9 @@ async function baseDaEmpresa(
       WHERE DATE(a.inicio) BETWEEN ? AND ? ${filtroServidor}`,
     inicio, fim,
   ).catch(() => [{ valor: 0 }])
-  if (soCilos) return Number(pay?.valor ?? 0)
+  const implPaycore = (await implantacoesPaycore(inicio, fim, escopo, null))
+    .reduce((t, i) => t + i.valor, 0)
+  if (soCilos) return Number(pay?.valor ?? 0) + implPaycore
 
   const [impl] = await prisma.$queryRawUnsafe<any[]>(
     `SELECT COALESCE(SUM(c.valor_implantacao + c.valor_migracao), 0) AS valor
@@ -834,7 +895,7 @@ async function baseDaEmpresa(
   ).catch(() => [{ valor: 0 }])
 
   return Number(impl?.valor ?? 0) + Number(mens?.valor ?? 0)
-    + Number(upg?.valor ?? 0) + Number(pay?.valor ?? 0)
+    + Number(upg?.valor ?? 0) + Number(pay?.valor ?? 0) + implPaycore
 }
 
 /** Congela a apuração da competência, para o que foi pago não mudar depois. */
